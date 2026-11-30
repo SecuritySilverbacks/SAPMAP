@@ -73,18 +73,44 @@ LOOT_TABLES_DIR = os.path.join(LOOT_DIR, "tables")
 LOOT_BIA_DIR = os.path.join(LOOT_DIR, "bia")
 
 
+# Issue #269 — state/ and loot/ hold recovered SAP secrets, so they must not
+# be group/world readable.  Create them 0700 and repair the mode on dirs that
+# a pre-#269 run (or a loose umask) already created 0755.  chmod is best-effort
+# — a shared-volume mount may forbid it, which must not break persistence.
+def _secure_dir(target: str) -> None:
+    try:
+        os.chmod(target, 0o700)
+    except OSError:
+        pass
+
+
+def _secure_file(path: str) -> None:
+    """Best-effort chmod a freshly-written secret-bearing file to 0600."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _ensure_state_dir():
-    """Create states directory if it doesn't exist."""
-    os.makedirs(STATE_DIR, exist_ok=True)
+    """Create states directory (owner-only) if it doesn't exist."""
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    _secure_dir(STATE_DIR)
 
 
 def ensure_loot_dir(subdir: str = "") -> str:
-    """Create the loot directory (and optional subdir) and return its path.
+    """Create the loot directory (and optional subdir) owner-only and return
+    its path.
 
     Pass subdir="hashes", "secstore", "tables", "bia" or any custom name.
     """
     target = os.path.join(LOOT_DIR, subdir) if subdir else LOOT_DIR
-    os.makedirs(target, exist_ok=True)
+    os.makedirs(target, mode=0o700, exist_ok=True)
+    # Harden both the leaf and the LOOT_DIR root (a nested subdir created the
+    # root implicitly, which makedirs leaves at the umask default).
+    _secure_dir(LOOT_DIR)
+    if target != LOOT_DIR:
+        _secure_dir(target)
     return target
 
 
@@ -210,6 +236,8 @@ def _check_for_silent_wipe(filepath: str,
     try:
         with open(trace_path, "w", encoding="utf-8") as f:
             f.writelines(lines)
+        # Issue #269 — the trace embeds the wiped loot (wallet/ticket) diff.
+        _secure_file(trace_path)
     except Exception as e:
         logger.warning(f"Could not write silent-wipe trace: {e}")
         return ""
@@ -250,7 +278,12 @@ def save_state(state: SAPMAPState, filepath: str) -> str:
     try:
         parent = os.path.dirname(filepath)
         if parent:
-            os.makedirs(parent, exist_ok=True)
+            # Issue #269 — a .sapmap holds plaintext secrets, so a parent dir
+            # SAPMAP creates for it is owner-only.  mode= only applies to a
+            # freshly-created dir; an existing operator-chosen dir is left as
+            # the operator set it (we don't silently re-mode their folder —
+            # the .sapmap itself is chmod 0600 below regardless).
+            os.makedirs(parent, mode=0o700, exist_ok=True)
 
         # Snapshot live findings alongside state so the banner/drawer/bell
         # history survives a reopen.  Stored as a top-level field rather
@@ -285,6 +318,9 @@ def save_state(state: SAPMAPState, filepath: str) -> str:
 
         with open(filepath, "w", encoding="utf-8") as f:
             _json.dump(payload, f, indent=2)
+        # Issue #269 — the .sapmap carries plaintext credentials; keep it
+        # owner-only even under a loose umask or on a reopened old file.
+        _secure_file(filepath)
 
         logger.info(f"State saved to {filepath}")
         print(f"[+] State saved to {filepath}")
@@ -359,6 +395,7 @@ def _save_rfc_cache(cache: dict) -> None:
                 "updated": datetime.now().isoformat(),
                 "cache": cache,
             }, f, indent=2, default=str)
+        _secure_file(RFC_CACHE_FILE)   # issue #269 — may carry user/client
     except Exception as e:
         logger.warning(f"Could not persist RFC cache: {e}")
 
@@ -410,6 +447,7 @@ def save_created_destination(entry: dict) -> None:
         dests.append(entry)
         with open(DEST_LOG_FILE, "w", encoding="utf-8") as f:
             json.dump(dests, f, indent=2, default=str)
+        _secure_file(DEST_LOG_FILE)   # issue #269
     except Exception as e:
         logger.warning(f"Could not persist destination log: {e}")
 
