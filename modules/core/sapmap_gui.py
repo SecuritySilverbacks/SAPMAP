@@ -8642,6 +8642,11 @@ def create_app(api: SAPMAPApi) -> Bottle:
           cert_path:  path to PEM cert on the SAPMAP host
           key_path:   path to PEM private key on the SAPMAP host
           scope:      optional explicit scope request
+          insecure:   default False — TLS is verified (certifi-backed)
+                      and the mint FAILS CLOSED on a cert-verification
+                      error.  Set True only as an explicit engagement
+                      opt-in for a known private-CA / self-signed
+                      sandbox tenant (issue #238 parity).
           auto_enumerate: default True (calls the shared
                       _post_mint_auto_enumerate)
 
@@ -8659,6 +8664,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
         cert_path = (data.get("cert_path") or "").strip()
         key_path = (data.get("key_path") or "").strip()
         scope = (data.get("scope") or "").strip()
+        insecure = bool(data.get("insecure"))
 
         missing = [n for n, v in
                     (("uaa_url", uaa_url),
@@ -8670,7 +8676,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 f"missing required field(s): {', '.join(missing)}"})
 
         token, err, claims = mint_btp_token_via_local_cert(
-            uaa_url, client_id, cert_path, key_path, scope=scope)
+            uaa_url, client_id, cert_path, key_path, scope=scope,
+            insecure=insecure)
         if err:
             print(f"[-] BTP local-cert mint failed — {err}")
             return json.dumps({"ok": False, "error": err})

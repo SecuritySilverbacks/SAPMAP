@@ -199,6 +199,58 @@ def btp_is_cert_verify_error(reason) -> bool:
     return False
 
 
+def btp_requests_verify(insecure: bool = False):
+    """Return the value to pass as the ``verify=`` argument of a
+    ``requests`` call for BTP HTTPS — the ``requests``-library analogue of
+    :func:`btp_ssl_context`.
+
+    ``urllib`` callers build an :class:`ssl.SSLContext` via
+    ``btp_ssl_context``; the local-cert mint uses ``requests`` instead
+    (for client-cert mTLS), whose ``verify=`` takes a bool or a CA
+    bundle path/dir, not a context.  This keeps the trust policy identical
+    across both HTTP stacks:
+
+    * ``insecure=True`` → ``False`` (verification OFF).  Callers use this
+      only as an explicit, logged fallback after a verified attempt raised
+      a certificate-verification error (issue #238).
+    * An explicit ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` is honoured so the
+      operator can pin / narrow trust to an engagement CA.
+    * Otherwise certifi's CA bundle, so a stock python.org framework build
+      (empty OpenSSL cert dir) still verifies public
+      ``*.hana.ondemand.com`` endpoints out of the box.  Falls back to
+      ``True`` (``requests``' own bundled CA set) when certifi can't be
+      imported directly.
+    """
+    if insecure:
+        return False
+    import os
+    cert_file = os.environ.get("SSL_CERT_FILE")
+    if cert_file:
+        return cert_file
+    cert_dir = os.environ.get("SSL_CERT_DIR")
+    if cert_dir:
+        return cert_dir
+    try:
+        import certifi
+        return certifi.where()
+    except Exception:
+        return True
+
+
+def btp_requests_is_cert_verify_error(exc) -> bool:
+    """True iff a ``requests.exceptions.SSLError`` wraps an OpenSSL
+    certificate-VERIFICATION failure.
+
+    ``requests`` nests the urllib3/OpenSSL error rather than raising an
+    :class:`ssl.SSLError` directly, so :func:`btp_is_cert_verify_error`
+    (which type-checks an ``ssl`` object) does not catch it.  Matching the
+    canonical ``CERTIFICATE_VERIFY_FAILED`` marker in the stringified
+    exception is the standard detection and mirrors the string check the
+    ``urllib`` predicate falls back to.
+    """
+    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
+
+
 # ---------------------------------------------------------------------------
 # HTTP helper — rate-limited, logged, JSON-decoding
 # ---------------------------------------------------------------------------
