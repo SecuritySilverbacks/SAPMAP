@@ -4199,6 +4199,100 @@ def create_app(api: SAPMAPApi) -> Bottle:
             headers={"Content-Type": "application/json"},
         )
 
+    # -- Issue #271: same-origin CSRF guard (defense-in-depth) -----------
+    # A cross-site page the operator visits must not be able to drive
+    # SAPMAP's state-changing API using the operator's ambient session.
+    # Browsers attach an Origin (and Referer) to state-changing requests;
+    # a same-origin fetch from SAPMAP's own UI carries an Origin equal to
+    # the server's own.  Non-browser clients — the scripting engine, the
+    # MCP server, curl, the embedded pywebview — send neither, so ABSENCE
+    # is allowed (they are not reachable by a remote web page).  A present
+    # but mismatched Origin/Referer is refused.  GET/HEAD/OPTIONS are never
+    # gated.  SAPMAP_TRUSTED_ORIGINS (comma-separated) whitelists extra
+    # origins for a reverse-proxy / TLS-terminating deployment that rewrites
+    # Host (see README 'Authentication').
+    # It ALSO guards against DNS rebinding: a rebinding attack needs a
+    # DOMAIN-NAME Host that it can repoint at the SAPMAP box, so a request
+    # whose Host is a non-trusted domain name is refused outright on a
+    # state-changing method.  An IP-literal Host (loopback or LAN) cannot be
+    # rebound, and `localhost` is loopback; a custom hostname / reverse proxy
+    # is whitelisted via SAPMAP_TRUSTED_ORIGINS.
+    from urllib.parse import urlsplit as _urlsplit
+    import ipaddress as _ipaddress
+
+    _CSRF_SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS", "TRACE"))
+    _CSRF_LOOPBACK_NAMES = frozenset(("localhost",))
+
+    def _csrf_host_part(netloc: str) -> str:
+        # host without port, IPv6-bracket aware ("[::1]:8080" -> "::1")
+        try:
+            return (_urlsplit("//" + netloc).hostname or "").lower()
+        except Exception:
+            return netloc.lower()
+
+    def _csrf_is_ip_literal(host: str) -> bool:
+        try:
+            _ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return False
+
+    def _csrf_trusted_sets():
+        raw = os.environ.get("SAPMAP_TRUSTED_ORIGINS", "")
+        netlocs, hosts = set(), set()
+        for item in raw.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            nl = (_urlsplit(item).netloc or item).lower()
+            netlocs.add(nl)
+            hosts.add(_csrf_host_part(nl))
+        return netlocs, hosts
+
+    _csrf_trusted, _csrf_trusted_hosts = _csrf_trusted_sets()
+
+    def _csrf_block(reason, message):
+        from bottle import HTTPResponse
+        raise HTTPResponse(
+            body=json.dumps({"error": reason, "message": message}),
+            status=403, headers={"Content-Type": "application/json"})
+
+    @app.hook("before_request")
+    def _csrf_same_origin_gate():
+        if request.method.upper() in _CSRF_SAFE_METHODS:
+            return
+        want_nl = (request.urlparts.netloc or "").lower()
+        # DNS-rebinding guard: only an IP-literal Host, `localhost`, or an
+        # explicitly trusted host may serve a state-changing request.  A
+        # rebound attacker domain (Origin==Host==evil.example) is caught here
+        # before the same-origin check can be fooled by the matching pair.
+        host = _csrf_host_part(want_nl)
+        if not (_csrf_is_ip_literal(host) or host in _CSRF_LOOPBACK_NAMES
+                or want_nl in _csrf_trusted or host in _csrf_trusted_hosts):
+            _csrf_block(
+                "host_not_allowed",
+                "State-changing request with an unrecognised Host "
+                f"{want_nl!r} refused (issue #271 DNS-rebinding guard).  Add "
+                "the host to SAPMAP_TRUSTED_ORIGINS if you reach SAPMAP by a "
+                "custom hostname or through a reverse proxy.")
+        # Same-origin check.  Browsers attach Origin/Referer to a
+        # state-changing request; a same-origin UI fetch carries an Origin
+        # equal to the server's.  Non-browser clients (scripting / MCP / curl /
+        # pywebview) send neither, so ABSENCE is allowed.
+        source = (request.headers.get("Origin")
+                  or request.headers.get("Referer") or "")
+        if not source:
+            return
+        src_nl = _urlsplit(source).netloc.lower()
+        if src_nl and (src_nl == want_nl or src_nl in _csrf_trusted):
+            return
+        _csrf_block(
+            "cross_origin_blocked",
+            "Cross-origin state-changing request refused (issue #271).  "
+            "SAPMAP only accepts same-origin writes from its own UI; set "
+            "SAPMAP_TRUSTED_ORIGINS if you front it with a Host-rewriting "
+            "reverse proxy.")
+
     # -- Issue #85: host-lock guardrail (DEFAULT-DENY) --------------------
     # A locked HOST is excluded from all further automated contact.  This
     # gate refuses a node-scoped (<sid>) route whose target node is on a
