@@ -2884,6 +2884,30 @@ DEFAULT_LOCK_WHITELIST = [
 ]
 
 
+# Issue #268 — characters that let an attacker-controlled identifier break
+# out of an HTML attribute or an inline-handler JS string in the GUI.  A
+# .sapmap is untrusted input; its SIDs / hosts / connection names flow into
+# ~200 render sinks across the single-page app (many of them raw ``${sid}``
+# interpolations or variable-indirected), so rather than output-encode every
+# sink we neutralise these characters once, at the load trust boundary.
+# Legitimate SAP identifiers (SIDs, hostnames, RFC/DB connection names,
+# subaccount UUIDs, regions, domains) never contain any of them, so this is a
+# no-op on real engagement data.
+_XSS_UNSAFE_IDENT = str.maketrans("", "", "'\"\\<>`\r\n\t\x00")
+
+
+def _safe_ident(v):
+    """Strip HTML/JS-breakout characters from one identifier value.
+
+    No-op on non-strings and on legitimate identifiers; see
+    ``_XSS_UNSAFE_IDENT``.  Applied by
+    :meth:`SAPMAPState._harden_imported_identifiers` to every identifier
+    field (and dict key) that reaches a GUI render sink when loading an
+    untrusted ``.sapmap``.
+    """
+    return v.translate(_XSS_UNSAFE_IDENT) if isinstance(v, str) else v
+
+
 @dataclass
 class SAPMAPState:
     """Complete SAPMAP session state — nodes, connections, tracking, config."""
@@ -4500,7 +4524,68 @@ class SAPMAPState:
         # wired into the mint/harvest sites — otherwise the operator
         # would see the duplicate cloud until they re-ran harvest.
         state._dedupe_btp_subaccounts_by_subdomain()
+        # Issue #268 — final pass: neutralise HTML/JS-breakout characters in
+        # every identifier that reaches a GUI render sink.  Runs LAST so it
+        # also covers objects produced by the dedupe/fold passes above.
+        cls._harden_imported_identifiers(state)
         return state
+
+    @staticmethod
+    def _harden_imported_identifiers(state) -> None:
+        """Strip HTML/JS-breakout characters (issue #268) from the identifier
+        fields — and dict keys — of a freshly-loaded state, so a crafted
+        ``.sapmap`` cannot inject script through any of the single-page app's
+        render sinks (node map, detail panels, DBCON/TMS/SCC/BTP tables).
+
+        This is the input-side containment that closes the whole XSS class at
+        the trust boundary, independent of how many output sinks exist or how
+        they quote their values.  It only ever strips the unsafe characters
+        (see :data:`_XSS_UNSAFE_IDENT`); legitimate identifiers are untouched,
+        so cross-references stay consistent (a reference field gets the same
+        deterministic transform as the key it points at).
+        """
+        def clean(obj, *attrs):
+            for a in attrs:
+                v = getattr(obj, a, None)
+                if isinstance(v, str):
+                    setattr(obj, a, _safe_ident(v))
+
+        # --- SAP nodes (re-key by sanitised sid) ---
+        new_nodes = {}
+        for node in state.nodes.values():
+            clean(node, "sid", "hostname", "ip", "reported_ip")
+            for inst in getattr(node, "instances", []) or []:
+                clean(inst, "hostname", "ip")
+            for e in getattr(node, "dbcon_edges", []) or []:
+                clean(e, "source_sid", "con_name", "host", "target_sid")
+            for t in getattr(node, "tms_destinations", []) or []:
+                clean(t, "source_sid", "target_sid", "target_host", "domain")
+            new_nodes[node.sid] = node
+        state.nodes = new_nodes
+
+        # --- state-level RFC connections ---
+        for c in state.connections or []:
+            clean(c, "source_sid", "source_host", "destination_name",
+                  "target_sid", "target_host", "sid")
+
+        # --- trust edges (rendered in the trust detail) ---
+        for r in getattr(state, "trust_relations", []) or []:
+            clean(r, "trusting_sid", "issuer_sid", "source_sid")
+
+        # --- SCC cloud connectors (re-key by sanitised host) ---
+        state.scc_nodes = {
+            (clean(sn, "host", "ha_shadow_host") or sn.host): sn
+            for sn in state.scc_nodes.values()}
+
+        # --- BTP subaccounts (re-key by sanitised uuid) ---
+        state.btp_subaccounts = {
+            (clean(sub, "uuid", "display_name", "region", "subdomain") or sub.uuid): sub
+            for sub in state.btp_subaccounts.values()}
+
+        # --- SAP(Host)Control agents (re-key by sanitised host) ---
+        state.host_control_nodes = {
+            (clean(hc, "host") or hc.host): hc
+            for hc in state.host_control_nodes.values()}
 
     def _dedupe_btp_subaccounts_by_subdomain(self) -> int:
         """Sweep btp_subaccounts and fold duplicates that share a
