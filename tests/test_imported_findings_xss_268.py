@@ -286,13 +286,15 @@ def _rendered_html() -> str:
     return sapmap_html.get_html()
 
 
-def test_no_raw_esc_in_inline_handler_any_style():
-    """DURABLE INVARIANT: every value embedded in a JS string inside an
-    inline event handler must go through escJsq, never raw
-    escHtml/_escapeHtml — in ANY of the three embedding styles.  If this
-    fails, a new sink reintroduced the #268 XSS class; wrap the value in
-    escJsq().  (escHtml stays correct for HTML text and data-* attribute
-    contexts, which these patterns do not match.)"""
+def test_no_raw_esc_INLINE_in_handler_any_style():
+    """DURABLE INVARIANT (inline calls): a raw escHtml/_escapeHtml call
+    placed DIRECTLY in a JS string inside an inline event handler must be
+    escJsq instead.  Covers the four inline embedding styles in _SINK_RES
+    (at-quote / mid-string / concat / entity-quote build-then-inject).  It
+    does NOT catch a value escaped into a VARIABLE first — that indirection
+    is guarded separately by test_no_esc_variable_interpolated_in_handler.
+    escHtml stays correct for HTML text and data-* attribute contexts,
+    which these patterns do not match."""
     html = _rendered_html()
     problems = []
     for name, rx in _SINK_RES.items():
@@ -305,6 +307,37 @@ def test_no_raw_esc_in_inline_handler_any_style():
     assert not problems, (
         "inline-handler sink(s) still use raw escHtml/_escapeHtml — wrap "
         "in escJsq():\n" + "\n".join(problems))
+
+
+# A bare ${ident} interpolated inside a single-line inline handler.
+_HANDLER_VAR_INTERP_RE = re.compile(
+    r"""on[a-zA-Z]+="[^"]*\$\{\s*([A-Za-z_]\w*)\s*\}""")
+# A variable assigned from a bare (non-escJsq) HTML escaper.
+_ESC_VAR_ASSIGN_RE = re.compile(
+    r"""(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:escHtml|_escapeHtml)\(""")
+
+
+def test_no_esc_variable_interpolated_in_handler():
+    """DURABLE INVARIANT (variable indirection): the #268 class can also be
+    reintroduced WITHOUT an inline escHtml call, by escaping into a variable
+    (``const x = escHtml(sid)``) and then interpolating that bare ``${x}``
+    inside an inline handler — the entity-encoded quote still decodes and
+    breaks out.  The inline-call invariant above cannot see this, so guard
+    it directly: no variable assigned from raw escHtml/_escapeHtml may be
+    interpolated as ``${var}`` inside an inline handler.  (escHtml-assigned
+    variables are fine for HTML TEXT contexts, which this does not match;
+    handler values must come from escJsq/instKey or a literal.)"""
+    html = _rendered_html()
+    esc_vars = set(_ESC_VAR_ASSIGN_RE.findall(html))
+    offenders = []
+    for m in _HANDLER_VAR_INTERP_RE.finditer(html):
+        var = m.group(1)
+        if var in esc_vars:
+            offenders.append(html[m.start():m.start() + 100])
+    assert not offenders, (
+        "escHtml/_escapeHtml-assigned variable(s) interpolated into an "
+        "inline handler — assign via escJsq instead:\n  "
+        + "\n  ".join(offenders[:5]))
 
 
 def test_escjsq_sinks_present():
