@@ -275,6 +275,58 @@ def snapshot() -> List[Dict]:
         return [dict(r) for r in _findings]
 
 
+def _sanitize_loaded_record(r: Dict) -> Optional[Dict]:
+    """Coerce one loaded finding record to a safe, well-typed shape.
+
+    A ``.sapmap`` is attacker-controllable, and its ``_findings`` records
+    flow straight into the GUI (``sapmap_html.renderFindings``).  The
+    client escapes the string sinks at render time (issue #268), but we
+    also harden the trust boundary here:
+
+    * ``id`` -> int.  It is interpolated UNQUOTED into an inline handler
+      (``onclick="dismissFinding(${id})"``), so a non-int string would be
+      a script-injection sink that the render-side string escaping does
+      not cover.
+    * ``severity`` -> one of the known labels (else ``INFO``); it drives a
+      CSS class and the banner filter.
+    * remaining string fields coerced + length-capped; list / dict fields
+      type-checked.  Unknown keys are preserved untouched (harmless; not
+      rendered into a dangerous context).
+    """
+    if not isinstance(r, dict):
+        return None
+
+    def _s(v):
+        return "" if v is None else str(v)
+
+    out = dict(r)
+    try:
+        out["id"] = int(r.get("id", 0))
+    except (ValueError, TypeError):
+        out["id"] = 0
+    sev = _s(r.get("severity", "INFO")).upper()
+    out["severity"] = sev if sev in SEVERITIES else "INFO"
+    try:
+        out["ts"] = float(r.get("ts", 0) or 0)
+    except (ValueError, TypeError):
+        out["ts"] = 0.0
+    out["node"] = _s(r.get("node"))[:128]
+    out["msg"] = _s(r.get("msg"))[:4000]
+    out["cve"] = _s(r.get("cve"))[:64]
+    out["ref"] = _s(r.get("ref"))[:256]
+    out["attack_capability"] = _s(r.get("attack_capability"))[:128]
+    at = r.get("attack_techniques")
+    out["attack_techniques"] = (
+        [str(t)[:32] for t in at][:64] if isinstance(at, list) else [])
+    ct = r.get("compliance_tags")
+    out["compliance_tags"] = (
+        [str(t)[:64] for t in ct][:64] if isinstance(ct, list) else [])
+    out["meta"] = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+    out["remediation"] = (
+        r.get("remediation") if isinstance(r.get("remediation"), dict) else {})
+    return out
+
+
 def load_snapshot(records: List[Dict]) -> None:
     """Replace the buffer from a previous snapshot().
 
@@ -282,15 +334,23 @@ def load_snapshot(records: List[Dict]) -> None:
     subsequent actions stay strictly increasing (cursor-based polling
     depends on monotonic ids).  Does NOT re-fire listeners — the caller
     is loading historical data, not reporting new events.
+
+    Every record is passed through :func:`_sanitize_loaded_record` first
+    (issue #268): a ``.sapmap`` is untrusted input and its findings feed
+    the GUI, so ids are coerced to int and fields are type-normalised at
+    this trust boundary.
     """
     global _next_id
     with _lock:
         _findings.clear()
         if not records:
             return
-        for r in records:
-            _findings.append(dict(r))
+        clean = [rec for rec in (_sanitize_loaded_record(r) for r in records)
+                 if rec is not None]
+        _findings.extend(clean)
+        if not clean:
+            return
         try:
-            _next_id = max(int(r.get("id", 0)) for r in records) + 1
+            _next_id = max(int(r.get("id", 0)) for r in clean) + 1
         except (ValueError, TypeError):
-            _next_id = len(records) + 1
+            _next_id = len(clean) + 1

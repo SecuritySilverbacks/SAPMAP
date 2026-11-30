@@ -137,8 +137,10 @@ class TestFrontend:
         # the row's 'x' lives in the showDetails template and calls removeInstance
         assert 'class="detail-del-btn"' in html
         # Review #3 — the instance_nr onclick arg is sanitized with instKey
-        # (not escHtml, which leaves the single quote unescaped)
-        assert "onclick=\"removeInstance('${escHtml(n.sid)}','${instKey(i.instance_nr)}')\"" in html
+        # (not escHtml, which leaves the single quote unescaped).  Issue
+        # #268 — the n.sid arg now goes through escJsq (escHtml left the
+        # single quote unescaped there too, an import-XSS sink).
+        assert "onclick=\"removeInstance('${escJsq(n.sid)}','${instKey(i.instance_nr)}')\"" in html
         assert "function instKey(" in html
         assert ".detail-del-btn {" in html   # destructive CSS present
 
