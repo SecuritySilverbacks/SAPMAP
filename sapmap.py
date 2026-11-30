@@ -132,6 +132,15 @@ def _resolve_sapology_path(cli_arg: str | None) -> tuple[str, str]:
 
 
 def main():
+    # Issue #269 — SAPMAP persists third-party secrets (recovered SAP
+    # credentials, SecStore/RSECTAB plaintext, forged tickets, BTP tokens)
+    # to states/ and loot/.  Tighten the process umask so EVERY file/dir
+    # this process creates is owner-only (0600 / 0700) by default, even
+    # writers not individually hardened.  Belt-and-braces with the explicit
+    # chmod on the state/loot writers in sapmap_state.  umask only restricts
+    # NEW files and never loosens perms, so it is safe to set unconditionally.
+    os.umask(0o077)
+
     parser = argparse.ArgumentParser(
         description="SAPMAP — SAP Landscape Attack Path Mapper"
     )
