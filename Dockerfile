@@ -58,6 +58,22 @@ ENV SAPMAP_IN_CONTAINER=1
 # Windows Desktop / podman-machine).  With --network host on Linux
 # it still works — the process just binds to 0.0.0.0 on the host's
 # real network namespace.
+#
+# Issue #267 — binding 0.0.0.0 without authentication now FAILS CLOSED
+# (SAPMAP would otherwise serve its full control surface unauthenticated),
+# so the image deliberately does NOT bake in an auth choice.  The operator
+# MUST append one at run time:
+#
+#   # Authenticated (recommended for any shared/routable host):
+#   docker run -p 8080:8080 \
+#     -e SAPMAP_AUTH_BACKEND=static -e SAPMAP_USER=op -e SAPMAP_PASSWORD=... \
+#     sapmap --auth
+#
+#   # Loopback-only publish (single-operator laptop), auth skipped explicitly:
+#   docker run -p 127.0.0.1:8080:8080 sapmap --insecure-no-auth
+#
+# A bare `docker run ... sapmap` exits with guidance rather than exposing an
+# unauthenticated console.  See the Docker section of README.md.
 EXPOSE 8080
 ENTRYPOINT ["python3", "/opt/sapmap/sapmap.py", \
             "--browser", "--host", "0.0.0.0", "--port", "8080", \

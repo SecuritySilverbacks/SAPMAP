@@ -65,6 +65,41 @@ def find_free_port() -> int:
         return s.getsockname()[1]
 
 
+# Issue #267 — the only host NAME we treat as loopback (everything else is
+# resolved numerically via ipaddress below).
+_LOOPBACK_NAMES = ("localhost",)
+
+
+def _bind_is_loopback(host: str) -> bool:
+    """True if binding ``host`` keeps the server reachable only from the local
+    machine (so serving it unauthenticated is acceptable).
+
+    Covers the whole 127.0.0.0/8 range and ``::1`` via ``ipaddress`` (not just
+    the literal 127.0.0.1), plus the name ``localhost``.  Anything else —
+    including ``0.0.0.0``, ``::`` and the EMPTY string (both of which bind
+    INADDR_ANY / all interfaces) and any other hostname — is treated as
+    non-loopback, so the #267 gate fails closed on it unless the operator
+    opts in.  A hostname that happens to resolve to loopback is deliberately
+    NOT auto-allowed (fail-closed on the ambiguous case)."""
+    import ipaddress
+    if host in _LOOPBACK_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _refuse_unauthenticated_bind(host: str, auth: bool, insecure: bool) -> bool:
+    """Issue #267 — True when SAPMAP must FAIL CLOSED: a non-loopback bind
+    with neither ``--auth`` nor the explicit ``--insecure-no-auth`` override.
+    Such a bind would serve the full control surface to the network with no
+    authentication.  The bind path cannot distinguish a loopback-published
+    Docker bridge from a routable host interface, so accepting the exposure
+    is an explicit operator decision."""
+    return not _bind_is_loopback(host) and not auth and not insecure
+
+
 def _resolve_sdk_path(cli_arg: str | None) -> tuple[str, str]:
     """Decide which NW RFC SDK path to activate at startup.
 
@@ -174,6 +209,17 @@ def main():
                              "vars (see README 'Authentication'). Pair with "
                              "--browser + TLS/SSH tunnel; the embedded pywebview "
                              "window cannot answer a Basic prompt.")
+    parser.add_argument("--insecure-no-auth", action="store_true",
+                        dest="insecure_no_auth",
+                        help="Permit binding to a NON-loopback --host WITHOUT "
+                             "--auth (issue #267). Without this, such a bind "
+                             "fails closed, because it serves the full SAPMAP "
+                             "control surface to the network unauthenticated. "
+                             "Only safe when the port is published to loopback "
+                             "only (e.g. 'docker run -p 127.0.0.1:8080:8080') "
+                             "or kept behind a trusted SSH tunnel. Binding to a "
+                             "routable interface with this flag exposes SAPMAP "
+                             "to anyone who can reach it.")
     parser.add_argument("--browser", action="store_true",
                         help="Force browser mode (skip pywebview)")
     parser.add_argument("--no-gui", action="store_true",
@@ -393,6 +439,29 @@ def main():
         except Exception as e:
             print(f"[!] Could not print evasion banner: {e}")
 
+    # Exposure / auth gate (issue #267, hardening issue #40's opt-in auth).
+    # Binding beyond loopback without --auth serves the FULL SAPMAP control
+    # surface (RFC, exploit, OS-exec, loot read-back) to the network with no
+    # authentication.  Fail CLOSED: refuse to start unless the operator either
+    # enables --auth or explicitly accepts the exposure with --insecure-no-auth
+    # (the bind path can't tell a loopback-published Docker bridge from a
+    # routable host interface, so the choice has to be the operator's).
+    _loopback = _bind_is_loopback(args.host)
+    if _refuse_unauthenticated_bind(args.host, args.auth, args.insecure_no_auth):
+        print(f"[-] REFUSING to start: --host {args.host} binds beyond "
+              f"loopback with NO authentication, which would serve SAPMAP's "
+              f"full control surface to the network unauthenticated.",
+              file=sys.stderr)
+        print("[-] Choose one:", file=sys.stderr)
+        print("[-]   • add --auth and configure SAPMAP_AUTH_* "
+              "(see README 'Authentication') — recommended; or", file=sys.stderr)
+        print("[-]   • keep --host 127.0.0.1 and reach it over an SSH tunnel; "
+              "or", file=sys.stderr)
+        print("[-]   • if the port is published to loopback only "
+              "(e.g. 'docker run -p 127.0.0.1:8080:8080'), pass "
+              "--insecure-no-auth to accept the exposure.", file=sys.stderr)
+        sys.exit(2)
+
     # Create Bottle app
     app = create_app(api)
 
@@ -402,20 +471,18 @@ def main():
 
     print(f"[*] Starting SAPMAP server on {url}")
 
-    # Exposure / auth notice (issue #40).  Binding beyond loopback without
-    # --auth serves the full SAPMAP control surface to the network in
-    # cleartext, so warn loudly; --auth confirms the gate but is still
-    # cleartext Basic, so remind about TLS/tunnels.
-    _loopback = args.host in ("127.0.0.1", "localhost", "::1", "")
+    # Residual exposure / auth notice.  --auth is still cleartext Basic, so
+    # remind about TLS/tunnels; --insecure-no-auth means the operator opted
+    # into an unauthenticated non-loopback bind, so warn loudly.
     if args.auth:
         print("[*] Server-side authentication ENABLED (--auth). HTTP Basic is "
               "cleartext — put TLS in front or keep to loopback / an SSH "
               "tunnel.")
-    elif not _loopback:
+    elif not _loopback:   # reached only with --insecure-no-auth
         print(f"[!] SECURITY: --host {args.host} exposes SAPMAP to the network "
-              f"with NO authentication.")
-        print("[!]           Add --auth (see README 'Authentication'), or keep "
-              "--host 127.0.0.1 and reach it over an SSH tunnel.")
+              f"with NO authentication (--insecure-no-auth). Ensure the port "
+              f"is published to loopback only or behind a trusted tunnel.",
+              file=sys.stderr)
 
     # Start Bottle server in background thread (threaded so stop/poll don't block)
     from socketserver import ThreadingMixIn
