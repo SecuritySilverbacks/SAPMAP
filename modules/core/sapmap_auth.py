@@ -349,6 +349,15 @@ class PamVerifier:
 # Middleware
 # ---------------------------------------------------------------------------
 
+# Issue #270 — upper bound on the failed-login table.  Without it a client
+# that submits a stream of UNIQUE usernames (each one a fresh entry that only
+# expires after lockout_seconds) grows _failures without limit — an
+# unauthenticated pre-auth memory-DoS on the --auth path.  Far above any
+# plausible count of real users with a recent failed login inside the window,
+# so legitimate use never hits it.
+_MAX_FAILURE_ENTRIES = 4096
+
+
 class BasicAuthMiddleware:
     """WSGI middleware requiring HTTP Basic auth, delegating to a verifier."""
 
@@ -415,10 +424,28 @@ class BasicAuthMiddleware:
             return
         with self._lock:
             record = self._failures.get(key)
-            if not record or now - record[1] > self.lockout_seconds:
-                self._failures[key] = [1, now]
-            else:
+            if record and now - record[1] <= self.lockout_seconds:
+                # Existing, still-live entry — just count up.  This path is
+                # NEVER refused, so a real attack on a known username still
+                # trips the lockout even when the table is full.
                 record[0] += 1
+                return
+            # New entry (or an expired one being reset).  Bound the table
+            # (issue #270).  First reclaim expired entries — same policy as
+            # the _cache sweep.  If it is STILL full, refuse to add a new key
+            # rather than evict a live one: evicting a live entry would reset
+            # a genuine near-lockout counter and could be abused to keep a
+            # targeted account from ever locking.  Declining to track a brand
+            # new username under memory pressure only forgoes lockout for
+            # throwaway names (which a unique-username flood uses anyway).
+            if len(self._failures) >= _MAX_FAILURE_ENTRIES:
+                for k, rec in list(self._failures.items()):
+                    if now - rec[1] > self.lockout_seconds:
+                        self._failures.pop(k, None)
+                if (key not in self._failures
+                        and len(self._failures) >= _MAX_FAILURE_ENTRIES):
+                    return
+            self._failures[key] = [1, now]
 
     def _clear_failures(self, key):
         if not self.max_failures:
