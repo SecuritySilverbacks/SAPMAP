@@ -131,6 +131,25 @@ def _instance_role_counts(state: SAPMAPState) -> dict:
     return counts
 
 
+_ROLE_ORDER = ("ASCS", "SCS", "ERS", "PAS", "AAS", "J", "G", "W", "HDB", "SMDA")
+
+
+def _node_instance_roles(node) -> str:
+    """Distinct SAP instance roles on ONE node (#248), e.g. 'ASCS · PAS', so
+    the inventory shows which host carries ASCS vs PAS vs AAS rather than only
+    a landscape rollup.  SAProuter relays carry no roles.  '' when none."""
+    if "SAPROUTER" in (getattr(node, "system_type", "") or "").upper():
+        return ""
+    seen = []
+    for inst in (getattr(node, "instances", None) or []):
+        r = (getattr(inst, "instance_type", "") or "").strip()
+        if r and r not in seen:
+            seen.append(r)
+    ordered = ([r for r in _ROLE_ORDER if r in seen]
+               + sorted(set(seen) - set(_ROLE_ORDER)))
+    return " · ".join(ordered)
+
+
 def _format_role_counts(counts: dict) -> str:
     """Render role counts as a sorted summary string: 'ASCS 2 · PAS 3 · AAS 1'.
 
@@ -139,7 +158,7 @@ def _format_role_counts(counts: dict) -> str:
     """
     if not counts:
         return ""
-    _order = ("ASCS", "SCS", "ERS", "PAS", "AAS", "J", "G", "W", "HDB", "SMDA")
+    _order = _ROLE_ORDER
     seen = set(counts)
     parts = [f"{r} {counts[r]}" for r in _order if r in counts]
     for r in sorted(seen - set(_order)):
@@ -206,6 +225,13 @@ def _executive_summary(state: SAPMAPState) -> list:
         *([("SAP instance roles",
             _format_role_counts(_instance_role_counts(state)))]
           if _instance_role_counts(state) else []),
+        # SNC-enforced count — HTML/MD parity (the HTML KPI card had it, the
+        # Markdown summary did not).  Shown only when at least one system is
+        # SNC-enforced so clean/empty landscapes aren't padded.
+        *([("SNC-enforced systems",
+            f"{_count_snc_enforced(state)} (RFC-over-SNC — need a looted "
+            f"PSE or operator SNC posture to reach them)")]
+          if _count_snc_enforced(state) else []),
         ("SAP Cloud Connectors",
          f"{scc_count} ({scc_pwned} with cracked admin)" if scc_count else "0"),
         ("BTP subaccounts",
@@ -874,8 +900,10 @@ def _per_system_table(state: SAPMAPState) -> list:
         prd = "✓" if n.is_production else ""
         posture = getattr(n, "snc_posture", "")
         posture_label = _SNC_POSTURE_LABEL.get(posture, posture or "—")
+        roles = _node_instance_roles(n)
+        type_cell = _esc(n.system_type) + (f" ({_esc(roles)})" if roles else "")
         out.append(
-            f"| {sid} | {_esc(n.system_type)} | {_esc(n.os_type)} | "
+            f"| {sid} | {type_cell} | {_esc(n.os_type)} | "
             f"{_esc(n.db_type)} | {_esc(n.hostname or n.ip)} | "
             f"{_esc(posture_label)} | "
             f"{pwned} | {prd} | {crit_count} | {rfc_creds} |"
@@ -3426,6 +3454,13 @@ def _build_landscape_svg(state: SAPMAPState) -> str:
     # fill so the cloud tier is unmissable on the engagement map.
     items += [("btp", b) for b in sorted(
         btp_subs, key=lambda b: getattr(b, "uuid", ""))]
+    # SAP(Host)Control / Host Agents (#91) — a host-level management service,
+    # drawn as its own steel-slate box so it is not mis-attributed to a
+    # co-located SAP system on the engagement map.
+    hostctl_nodes = list(
+        (getattr(state, "host_control_nodes", {}) or {}).values())
+    items += [("hostctl", h) for h in sorted(
+        hostctl_nodes, key=lambda h: getattr(h, "host", ""))]
 
     if not items:
         return ('<div class="muted" style="text-align:center;padding:24px">'
@@ -3456,6 +3491,8 @@ def _build_landscape_svg(state: SAPMAPState) -> str:
         if kind == "sap":
             key = node.sid
         elif kind == "scc":
+            key = getattr(node, "host", "")
+        elif kind == "hostctl":
             key = getattr(node, "host", "")
         else:   # btp
             key = getattr(node, "uuid", "")
@@ -3646,6 +3683,52 @@ def _build_landscape_svg(state: SAPMAPState) -> str:
                 f'sans-serif">v{_hesc(ver)}</text>'
             )
             if sn_pwned:
+                nodes_svg.append(
+                    f'<circle cx="{x+box_w-14:.1f}" cy="{y+14:.1f}" '
+                    f'r="11" fill="#f59e0b" stroke="#fff" stroke-width="2"/>'
+                )
+                nodes_svg.append(
+                    f'<text x="{x+box_w-14:.1f}" y="{y+18:.1f}" '
+                    f'fill="#fff" font-size="13" font-weight="900" '
+                    f'text-anchor="middle">⚡</text>'
+                )
+            if _nlocked:
+                _append_lock_badge(x + 14, y + 14)
+        elif kind == "hostctl":   # steel-slate rectangle (host service, #91)
+            host = getattr(node, "host", "")
+            ver = getattr(node, "version", "") or "?"
+            cx, cy = pos[("hostctl", host)]
+            x, y = cx - box_w / 2, cy - box_h / 2
+            hc_pwned = bool(getattr(node, "pwned", False))
+            fill = "#1b2330"      # dark steel-slate (matches the GUI box)
+            stroke = "#8b0000" if hc_pwned else "#5c7a99"
+            nodes_svg.append(
+                f'<rect x="{x:.1f}" y="{y:.1f}" '
+                f'width="{box_w}" height="{box_h}" rx="8" ry="8" '
+                f'fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
+            )
+            nodes_svg.append(
+                f'<text x="{cx:.1f}" y="{cy-12:.1f}" '
+                f'fill="#fff" font-size="13" font-weight="700" '
+                f'text-anchor="middle" font-family="-apple-system,Segoe UI,'
+                f'Helvetica,Arial,sans-serif">⚙ HOST AGENT</text>'
+            )
+            host_short = host if len(host) <= 22 else host[:21] + "…"
+            nodes_svg.append(
+                f'<text x="{cx:.1f}" y="{cy+6:.1f}" fill="#cbd5e1" '
+                f'font-size="10" text-anchor="middle" '
+                f'font-family="-apple-system,Segoe UI,Helvetica,Arial,'
+                f'sans-serif">{_hesc(host_short)}</text>'
+            )
+            meta = ("OS-exec: sapadm"
+                    if getattr(node, "os_exec_capable", False) else "v" + ver)
+            nodes_svg.append(
+                f'<text x="{cx:.1f}" y="{cy+22:.1f}" fill="#94a3b8" '
+                f'font-size="10" text-anchor="middle" '
+                f'font-family="-apple-system,Segoe UI,Helvetica,Arial,'
+                f'sans-serif">{_hesc(meta)}</text>'
+            )
+            if hc_pwned:
                 nodes_svg.append(
                     f'<circle cx="{x+box_w-14:.1f}" cy="{y+14:.1f}" '
                     f'r="11" fill="#f59e0b" stroke="#fff" stroke-width="2"/>'
@@ -4673,6 +4756,70 @@ def _html_scc_section(state: SAPMAPState) -> str:
         '</section>')
 
 
+def _html_hostcontrol_section(state: SAPMAPState) -> str:
+    """SAP(Host)Control / Host Agent inventory section (issue #91).
+
+    HTML counterpart of the Markdown ``_hostcontrol_section`` — one row per
+    host-level management agent, so Host-Agent exposure and the
+    OS-shell-via-SAPHostControl capability are attributed to the host service
+    itself rather than buried on a co-located SAP system's instance list.
+    """
+    hcs = (getattr(state, "host_control_nodes", {}) or {})
+    if not hcs:
+        return ""
+    rows = []
+    for host, hc in sorted(hcs.items()):
+        ports = ", ".join(str(p) for p in sorted((hc.ports or {}).keys())) \
+            or "1128, 1129"
+        managed = ", ".join(hc.linked_sids or hc.managed_sids or []) or "—"
+        osx = ('<span class="risk-pill" style="background:#c0392b">'
+               'sapadm</span>'
+               if getattr(hc, "os_exec_capable", False) else "—")
+        cves_conf = getattr(hc, "cves_confirmed", []) or []
+        cves_susp = getattr(hc, "cves_suspected", []) or []
+        cves_cell = ""
+        if cves_conf:
+            cves_cell += ('<span class="risk-pill" style="background:#c0392b">'
+                          + _hesc(", ".join(cves_conf)) + '</span> ')
+        if cves_susp:
+            cves_cell += ('<span class="badge" style="background:#f3d5c4;'
+                          'color:#943e00">' + _hesc(", ".join(cves_susp))
+                          + '</span>')
+        if not cves_cell:
+            cves_cell = "—"
+        pwned = ('<span class="risk-pill" style="background:#8b0000">'
+                 '⚡ PWNED</span>'
+                 if getattr(hc, "pwned", False) else "—")
+        rows.append(
+            f'<tr>'
+            f'<td class="mono"><b>{_hesc(host)}</b></td>'
+            f'<td>{_hesc(ports)}</td>'
+            f'<td>{_hesc(getattr(hc, "version", "") or "?")}</td>'
+            f'<td class="mono">{_hesc(managed)}</td>'
+            f'<td>{osx}</td>'
+            f'<td>{cves_cell}</td>'
+            f'<td>{pwned}</td>'
+            f'</tr>')
+    return (
+        '<section id="sec-hostcontrol">'
+        '<h2>⚙ SAP(Host)Control (Host Agents)</h2>'
+        '<p style="font-size:12px;color:#6b7280;margin:0 0 12px">'
+        'SAP Host Agent (SAPHostControl, TCP 1128/1129) is a host-level '
+        'management service that manages every SAP instance on the box. '
+        'It is surfaced as its own entity so its ports are not '
+        'mis-attributed to a co-located SAP system (issue #91). '
+        '<b>OS-exec sapadm</b> means an OS shell as <code>&lt;sid&gt;adm</code>'
+        '/<code>sapadm</code> via <code>/SAPHostControl.CGI</code> — which '
+        'owns every co-located SAP system on the host.'
+        '</p>'
+        '<table class="grid"><thead><tr>'
+        '<th>Host</th><th>Ports</th><th>Version</th>'
+        '<th>Manages (co-located SIDs)</th><th>OS-exec</th>'
+        '<th>CVEs</th><th>Pwned</th>'
+        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table>'
+        '</section>')
+
+
 def _html_btp_section(state: SAPMAPState) -> str:
     """BTP subaccount inventory."""
     subs = (getattr(state, "btp_subaccounts", {}) or {})
@@ -5462,10 +5609,13 @@ def build_html_report(state: SAPMAPState,
                 f'{_hesc(posture_label)}</span>')
         else:
             posture_cell = f'<span class="muted">{_hesc(posture_label)}</span>'
+        roles = _node_instance_roles(n)
+        type_html = _hesc(n.system_type or "—") + (
+            f' <span class="muted">({_hesc(roles)})</span>' if roles else "")
         inv_rows += (
             f'<tr>'
             f'<td class="mono"><b>{_hesc(sid)}</b></td>'
-            f'<td>{_hesc(n.system_type or "—")}</td>'
+            f'<td>{type_html}</td>'
             f'<td>{_hesc(n.os_type or "—")}</td>'
             f'<td>{_hesc(n.db_type or "—")}</td>'
             f'<td class="mono">{_hesc(n.hostname or n.ip or "—")}</td>'
@@ -5729,6 +5879,7 @@ def build_html_report(state: SAPMAPState,
     # underlying landscape state doesn't warrant the section, so empty
     # engagements don't accumulate empty section blocks.
     scc_section_html = _html_scc_section(state)
+    hostcontrol_section_html = _html_hostcontrol_section(state)
     btp_section_html = _html_btp_section(state)
     cloud_lat_section_html = _html_cloud_lateral_section(state)
     cert_dest_section_html = _html_cert_auth_destinations_section(state)
@@ -5772,6 +5923,8 @@ def build_html_report(state: SAPMAPState,
                               bool(capability_html)),
         ("sec-scc",           "☁️ SAP Cloud Connectors",
                               bool(scc_section_html)),
+        ("sec-hostcontrol",   "⚙ SAP(Host)Control (Host Agents)",
+                              bool(hostcontrol_section_html)),
         ("sec-btp",           "☁️ SAP BTP subaccounts",
                               bool(btp_section_html)),
         ("sec-cloud-lat",     "🌉 Cloud ↔ on-prem lateral moves",
@@ -5943,7 +6096,8 @@ def build_html_report(state: SAPMAPState,
   <div class="kpis">
     {_kpi_card("Systems discovered", str(total_systems),
                 f"{abap} ABAP · {java} Java · {routers} SAProuter · "
-                f"{len(sccs)} SCC · {len(btp_subs)} BTP",
+                f"{len(sccs)} SCC · {len(btp_subs)} BTP"
+                + (f" · {len(hostctls)} Host Agent" if hostctls else ""),
                 "#0969da")}
     {_kpi_card("SAP instance roles",
                 str(sum(_instance_role_counts(state).values()) or "0"),
@@ -5986,6 +6140,12 @@ def build_html_report(state: SAPMAPState,
                   else "none in scope")),
                 "#f85149" if btp_pwned else
                 ("#0969da" if btp_subs else "#d0d7de"))}
+    {_kpi_card("SAP(Host)Control", f"{len(hostctls)}",
+                (f"{hostctl_pwned} Host Agents pwned (OS-exec)"
+                 if hostctl_pwned else
+                 ("0 compromised" if hostctls else "none in scope")),
+                "#f85149" if hostctl_pwned else
+                ("#0969da" if hostctls else "#d0d7de"))}
     {_kpi_card("Hosts quarantined", str(locked_count),
                 "locked — excluded from contact" if locked_count
                 else "none locked",
@@ -6079,6 +6239,8 @@ def build_html_report(state: SAPMAPState,
   {capability_html}
 
   {scc_section_html}
+
+  {hostcontrol_section_html}
 
   {btp_section_html}
 

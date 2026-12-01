@@ -431,8 +431,10 @@ def clear_snc_identity() -> str:
 @mcp.tool()
 def configure_system(sid: str, system_type: str = "",
                      db_type: str = "", os_type: str = "",
-                     saprouter: str = "") -> str:
-    """Configure system metadata for a node (type, DB, OS, SAProuter).
+                     saprouter: str = "",
+                     gw_source_ip: str = "", snc_partnername: str = "") -> str:
+    """Configure system metadata for a node (type, DB, OS, SAProuter,
+    GW source IP, SNC partner name).
 
     Args:
         sid: Target system SID
@@ -440,6 +442,11 @@ def configure_system(sid: str, system_type: str = "",
         db_type: HDB (HANA), ADA (MaxDB), MSS (MSSQL), ORA (Oracle), DB6 (DB2)
         os_type: Linux, Windows NT, AIX, etc.
         saprouter: SAProuter route string
+        gw_source_ip: Source IP the GW SAPXPG F_SAP_INIT advertises, so
+            SAProuter/NAT runs don't hang at P3 (#79/#232). Every GW-touching
+            exploit on this node inherits it. Pass "-" to clear (auto-detect).
+        snc_partnername: SNC partner name for authenticated SNC connections
+            (mirrors the GUI "Add SNC Name" override). Pass "-" to clear.
     """
     results = {}
     if system_type:
@@ -454,6 +461,16 @@ def configure_system(sid: str, system_type: str = "",
     if saprouter:
         results["saprouter"] = _api("POST", f"/api/node/{sid}/set_saprouter",
                                     {"saprouter": saprouter})
+    # A literal "-" clears the field (an empty default means "leave unchanged",
+    # so there has to be an explicit clear sentinel).
+    if gw_source_ip:
+        results["gw_source_ip"] = _api(
+            "POST", f"/api/node/{sid}/set_gw_source_ip",
+            {"gw_source_ip": "" if gw_source_ip == "-" else gw_source_ip})
+    if snc_partnername:
+        results["snc_partnername"] = _api(
+            "POST", f"/api/node/{sid}/set_snc_name",
+            {"snc_partnername": "" if snc_partnername == "-" else snc_partnername})
     return json.dumps(results)
 
 
@@ -546,8 +563,9 @@ def check_vulnerability(sid: str, vuln: str) -> str:
             - all_gw: Check all systems for GW vulnerability
             - all_ms: Check all for MS betrusted
             - all_ms_info: Sweep MS text/dump info disclosure
+            - all_cve_58240: Sweep CVE-2026-58240 (MS ASCS_GW rogue reg.)
             - all_vulns: Full vulnerability sweep on all systems
-              (includes ms_info)
+              (includes ms_info and CVE-2026-58240)
     """
     vuln = vuln.lower().strip()
 
@@ -558,6 +576,7 @@ def check_vulnerability(sid: str, vuln: str) -> str:
         "all_cve_31324": "/api/actions/check_all_cve_31324",
         "all_cve_6287": "/api/actions/check_all_cve_6287",
         "all_cve_22536": "/api/actions/check_all_cve_22536",
+        "all_cve_58240": "/api/actions/check_all_cve_58240",
         "all_vulns": "/api/actions/check_all_vulns",
     }
     per_system = {
@@ -1706,6 +1725,36 @@ def unlock_scc_host(host: str, reason: str, by: str = "") -> str:
     import urllib.parse
     return json.dumps(_api(
         "POST", f"/api/scc/{urllib.parse.quote(host, safe='')}/unlock",
+        {"reason": reason, "by": by}))
+
+
+@mcp.tool()
+def lock_hostcontrol_host(host: str, reason: str = "", by: str = "") -> str:
+    """Quarantine a SAP(Host)Control / Host Agent host (#91).
+
+    Host-scoped: every co-located SAP system on the same box is covered
+    too (one host, one lock).  The Host Agent and co-located systems are
+    excluded from all further automated contact while staying visible on
+    the map and in the engagement report.
+
+    Args:
+        host:   Host Agent host (IP or hostname — what the map shows)
+        reason: Free-text reason (recorded)
+        by:     Operator name (optional)
+    """
+    import urllib.parse
+    return json.dumps(_api(
+        "POST", f"/api/hostcontrol/{urllib.parse.quote(host, safe='')}/lock",
+        {"reason": reason, "by": by}))
+
+
+@mcp.tool()
+def unlock_hostcontrol_host(host: str, reason: str, by: str = "") -> str:
+    """Lift the lock on a SAP(Host)Control / Host Agent host.  Non-empty
+    reason required."""
+    import urllib.parse
+    return json.dumps(_api(
+        "POST", f"/api/hostcontrol/{urllib.parse.quote(host, safe='')}/unlock",
         {"reason": reason, "by": by}))
 
 

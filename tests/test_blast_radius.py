@@ -201,9 +201,9 @@ class TestSharedGraphHelpers:
     def test_edge_kind_classifies(self):
         adj = _build_adjacency(_landscape_synthetic_edges())
         by_tgt = dict(adj["ISS"])
-        _, is_sso2, _, _, _ = _edge_kind(by_tgt["TRU"])
-        _, _, is_dbcon, _, _ = _edge_kind(by_tgt["ADB"])
-        _, _, _, is_tms, _ = _edge_kind(by_tgt["ATM"])
+        _, is_sso2, _, _, _, _ = _edge_kind(by_tgt["TRU"])
+        _, _, is_dbcon, _, _, _ = _edge_kind(by_tgt["ADB"])
+        _, _, _, is_tms, _, _ = _edge_kind(by_tgt["ATM"])
         assert is_sso2 and is_dbcon and is_tms
 
 

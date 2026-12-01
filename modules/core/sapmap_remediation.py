@@ -153,6 +153,47 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "exploit.hostagent_osexec": Remediation(
+        fix_summary=(
+            "Patch the SAP Host Agent and restrict SAPHostControl "
+            "(1128/1129) to the trusted management network"
+        ),
+        fix_steps=[
+            "Upgrade the SAP Host Agent (saphostexec) to the current "
+            "patch level — command-injection / privilege issues in "
+            "SAPHostControl and SAPHostControl.CGI are fixed in recent "
+            "Host Agent patches, which ship and update independently of "
+            "the SAP kernel.",
+            "Firewall TCP 1128 (HTTP) and 1129 (HTTPS) so the Host Agent "
+            "is reachable only from the administrative/management network "
+            "— never from a client/user VLAN or an internet-facing "
+            "segment.",
+            "Enforce authenticated + TLS SAPHostControl: require "
+            "authenticated SOAP/HTTP operations, disable unauthenticated "
+            "monitoring operations, and prefer the HTTPS (1129) endpoint "
+            "with a valid certificate.",
+            "Review /usr/sap/hostctrl/exe logs and the OS command history "
+            "of sapadm / <sid>adm for prior unauthorised SAPHostControl.CGI "
+            "command execution during the exposure window; rotate any "
+            "credentials reachable from the sapadm / <sid>adm OS account.",
+        ],
+        verification=[
+            "From an untrusted host confirm 1128/1129 are filtered "
+            "(connection refused/timeout) — only management hosts may "
+            "reach the Host Agent.",
+            "Confirm the Host Agent version (saphostexec -version) is at "
+            "or above the current patch, then re-run SAPMAP discovery and "
+            "confirm the Host Agent OS-exec capability no longer verifies.",
+        ],
+        refs=[
+            _attack("T1190"),
+            _attack("T1059"),
+        ],
+        requires_restart=False,   # saphostexec -restart is independent
+        effort_minutes=40,
+        severity_if_delayed="CRITICAL",
+    ),
+
     "exploit.ms_betrusted": Remediation(
         fix_summary=(
             "Firewall the Message Server internal port (39NN), enforce "

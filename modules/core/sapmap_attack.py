@@ -212,6 +212,10 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     "recon.wd_fingerprint":      ["T1046", "T1518"],
     "recon.wd_backends":         ["T1018"],
     "recon.scc_fingerprint":     ["T1526"],
+    # SAP(Host)Control / Host Agent discovery (#91) — fingerprinting the
+    # host-level management service (SAPHostControl 1128/1129): network
+    # service + victim-host info + software/version discovery.
+    "recon.hostagent_fingerprint": ["T1046", "T1592", "T1518"],
     "recon.scc_relay":           ["T1018"],
     "recon.btp_subaccount_enum": ["T1526"],
     "recon.saprouter_info":      ["T1018", "T1592"],
@@ -287,6 +291,10 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # callbacks) to the attacker-controlled endpoint.
     "exploit.ms_ascs_gw_rogue":  ["T1190", "T1078", "T1557"],
     "exploit.sapxpg":            ["T1190", "T1059"],
+    # SAP(Host)Control OS-exec (#91) — an OS shell as <sid>adm/sapadm via
+    # /SAPHostControl.CGI; exploiting the host-level service to run commands,
+    # which owns every co-located SAP instance on the box.
+    "exploit.hostagent_osexec":  ["T1190", "T1059"],
 
     # ---- Privilege Escalation ----
     "privesc.dpmon_sap_star":    ["T1068", "T1078"],
@@ -637,18 +645,28 @@ def to_navigator_layer(state, *, name: str = "",
     # Aggregate per-technique evidence: { tid: { "score": int,
     #                                            "evidence": [(sid, cve, sev), ...] } }
     bucket: Dict[str, Dict] = {}
-    nodes = getattr(state, "nodes", {}) or {}
-    for sid, node in nodes.items():
-        node_sid = getattr(node, "sid", sid) or sid
-        for f in getattr(node, "findings", []) or []:
+
+    def _accumulate(node_sid: str, findings) -> None:
+        """Fold one entity's findings into the technique evidence.  Shared by
+        SAP nodes and SAP(Host)Control agents so the two can never drift."""
+        for f in findings or []:
             tids = getattr(f, "attack_techniques", None) or []
-            sev  = int(getattr(f, "severity", 1) or 1)
-            cve  = getattr(f, "detail", "") or ""  # detail often carries CVE
+            sev = int(getattr(f, "severity", 1) or 1)
+            cve = getattr(f, "detail", "") or ""  # detail often carries CVE
             for tid in tids:
                 slot = bucket.setdefault(tid, {"score": 0, "evidence": []})
                 if sev > slot["score"]:
                     slot["score"] = sev
                 slot["evidence"].append((node_sid, cve, sev))
+
+    for sid, node in (getattr(state, "nodes", {}) or {}).items():
+        _accumulate(getattr(node, "sid", sid) or sid,
+                    getattr(node, "findings", []))
+    # SAP(Host)Control / Host Agents (#91) carry ATT&CK-tagged findings
+    # outside state.nodes — fold them into the Navigator layer too.
+    for host, hc in (getattr(state, "host_control_nodes", {}) or {}).items():
+        _accumulate(getattr(hc, "host", host) or host,
+                    getattr(hc, "findings", []))
 
     techniques_list = []
     for tid, slot in bucket.items():
@@ -724,13 +742,15 @@ def heatmap_grid(state) -> Dict:
     # bucket[tid] = {"score": int, "sids": set, "count": int}
     bucket: Dict[str, Dict] = {}
     sev_counts: Dict[int, int] = {}
-    nodes = getattr(state, "nodes", {}) or {}
     total_findings = 0
-    for sid, node in nodes.items():
-        node_sid = getattr(node, "sid", sid) or sid
-        for f in getattr(node, "findings", []) or []:
+
+    def _accumulate(node_sid: str, findings) -> None:
+        """Fold one entity's findings into the technique buckets.  Shared by
+        SAP nodes and SAP(Host)Control agents so the two can never drift."""
+        nonlocal total_findings
+        for f in findings or []:
             tids = getattr(f, "attack_techniques", None) or []
-            sev  = int(getattr(f, "severity", 1) or 1)
+            sev = int(getattr(f, "severity", 1) or 1)
             sev_counts[sev] = sev_counts.get(sev, 0) + 1
             if tids:
                 total_findings += 1
@@ -741,6 +761,17 @@ def heatmap_grid(state) -> Dict:
                     slot["score"] = sev
                 slot["sids"].add(node_sid)
                 slot["count"] += 1
+
+    for sid, node in (getattr(state, "nodes", {}) or {}).items():
+        _accumulate(getattr(node, "sid", sid) or sid,
+                    getattr(node, "findings", []))
+    # SAP(Host)Control / Host Agents (#91) live outside state.nodes but carry
+    # ATT&CK-tagged findings of their own (recon.hostagent_fingerprint /
+    # exploit.hostagent_osexec), so fold them in too — else host-agent
+    # activity is structurally invisible on the heatmap.
+    for host, hc in (getattr(state, "host_control_nodes", {}) or {}).items():
+        _accumulate(getattr(hc, "host", host) or host,
+                    getattr(hc, "findings", []))
 
     columns = []
     for tactic_id in TACTIC_ORDER:

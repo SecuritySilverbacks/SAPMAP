@@ -1120,6 +1120,7 @@ body {
       <div class="dd-item" onclick="showCreatedUsers()">&#128203; View Created Users</div>
       <div class="dd-item" onclick="showCreatedDestinations()">&#128203; View Created TCP/IP Destinations</div>
       <div class="dd-item" onclick="clearCreatedDestinations()">&#128465; Clear TCP/IP Destinations List</div>
+      <div class="dd-item" onclick="showLockWhitelistModal()" title="Edit the auto-lock whitelist — hosts matching a pattern are auto-locked on discovery and excluded from scanning (issue #85).  Same action as the empty-canvas right-click menu.">&#128274; Auto-Lock Whitelist&hellip;</div>
       <div class="dd-sep"></div>
       <div class="dd-header">Add / configure</div>
       <div class="dd-item" onclick="showConfigureSncModal()">&#128274; Configure SNC</div>
@@ -1772,6 +1773,10 @@ body {
 <!-- SAP(Host)Control Context Menu (#91) -->
 <div class="ctx-menu" id="hostcontrol-ctx-menu">
   <div class="ctx-item" data-action="hostcontrol_details">&#128269; View Host Agent Details</div>
+  <div class="ctx-sep"></div>
+  <div class="ctx-item" data-action="hostcontrol_blast_forward" title="Blast radius: flood every SAP system this Host Agent reaches. An OS shell as &lt;sid&gt;adm/sapadm (SAPHostControl.CGI) owns the whole host, hence every co-located SAP instance and everything those reach onward (#91). Needs a confirmed OS-exec / pwned Host Agent to show anything.">&#128165; Blast Radius (reachable from here)</div>
+  <div class="ctx-item" data-action="hostcontrol_analyze_chains" title="Run landscape-wide trust-chain analysis. Host Agents that confer OS-exec now participate as chain origins, so a chain can start at this box and pivot into co-located SAP systems.">&#128279; Analyze Trust Chains</div>
+  <div class="ctx-sep"></div>
   <div class="ctx-item" id="hc-ctx-lock" data-action="lock_host" title="LOCK this host: exclude the Host Agent AND every co-located SAP system on this box from all further automated contact, while keeping it visible on the map and in the report.">&#128274; Lock Host (exclude from contact)</div>
   <div class="ctx-item" id="hc-ctx-unlock" data-action="unlock_host" title="UNLOCK this host: re-arm live testing against the Host Agent and co-located systems. Requires a recorded reason.">&#128275; Unlock Host (requires reason)</div>
 </div>
@@ -7429,6 +7434,15 @@ function showCtxMenu(e, sid) {
   // catalogue is therefore irrelevant on it; a dedicated hide-list
   // below keeps its context menu focused on DB/host-level actions.
   const isHanaDb = sysType === 'HANA';
+  // The sibling non-NetWeaver appliance types (BusinessObjects / Content
+  // Server / MDM) have no ABAP/Java stack, no SAP gateway, no message
+  // server, no ICM, no transport system and no RFC surface either — so the
+  // same NetWeaver-application hide-list that focuses the HANA menu applies
+  // to them, keeping their menu to generic + scan + host-OS actions.
+  const isNonNetWeaverAppliance = isHanaDb
+    || sysType === 'BUSINESSOBJECTS'
+    || sysType === 'CONTENT_SERVER'
+    || sysType === 'MDM';
   // Strict "dedicated Web Dispatcher" check.  We can't use
   // n.is_web_dispatcher here — that flag goes True for ANY node
   // whose ICM port fingerprints as a WD, including Java NW
@@ -7461,11 +7475,15 @@ function showCtxMenu(e, sid) {
   //                           gates the Unregister menu item — nothing
   //                           to clean up otherwise.
   const _cve58240Evidence = n && n.cve_2026_58240_evidence;
+  // Gate the Register (destructive write) item on evidence that the opcode
+  // family is actually RECOGNISED on the target — not merely that the
+  // read-only check ran.  'no_broadcast' (inconclusive) and
+  // 'confirmed_patched' do NOT recognise the opcode family, so offering a
+  // rogue-registration write there contradicts the item's own hint; they
+  // leave the item hidden instead.
   const hasCve58240Check = n && (
       _cve58240Evidence === 'opcode_recognised'
-      || _cve58240Evidence === 'confirmed_vulnerable'
-      || _cve58240Evidence === 'no_broadcast'
-      || _cve58240Evidence === 'confirmed_patched');
+      || _cve58240Evidence === 'confirmed_vulnerable');
   const hasCve58240Registered = !!(n && n.cve_2026_58240_registered);
   const hasGwPort = n && (n.instances || []).some(i => Object.entries(i.ports || {}).some(([p,s]) => s === 'gateway' || (p >= 3300 && p <= 3399)));
   const hasFindings = n && (n.findings || []).length > 0;
@@ -8233,18 +8251,21 @@ function showCtxMenu(e, sid) {
     'use_pse_as_snc':     !hasLootedPseInWallet,
   };
 
-  // HANA database node: hide the entire NetWeaver-application attack
-  // surface that can never apply to a pure DB host.  These are either
+  // Non-NetWeaver appliance (HANA / BusinessObjects / Content Server /
+  // MDM): hide the entire NetWeaver-application attack surface that can
+  // never apply to a host with no ABAP/Java stack.  These are either
   // intrinsically ABAP/Java/Gateway/Message-Server/ICM/SAProuter/
   // Web-Dispatcher/RFC/transport/SSO/evasion concepts, or they target a
   // different co-located entity (the Cloud Connector, which carries its
-  // own menu), or their enable rule can never fire on a HANA node — so
-  // they would only ever show as permanently-greyed noise.  Generic
-  // node/map actions and host-OS actions that CAN run on the Linux DB
-  // host (OS terminal, file browser, reverse shell, Linux LPE,
-  // co-location discovery) are deliberately left visible.
-  if (isHanaDb) {
-    const HANA_IRRELEVANT_ACTIONS = [
+  // own menu), or their enable rule can never fire on such a node — so
+  // they would only ever show as permanently-greyed noise, and three of
+  // them (set_gw_source_ip / check_ms_info_leak / check_snc) even showed
+  // up ENABLED on these types before this list applied.  Generic node/map
+  // actions and host-OS actions that CAN run on the underlying host (OS
+  // terminal, file browser, reverse shell, Linux LPE, co-location
+  // discovery) are deliberately left visible.
+  if (isNonNetWeaverAppliance) {
+    const NON_NW_IRRELEVANT_ACTIONS = [
       // discovery / scanning probes for surfaces a DB host doesn't have
       'check_ms', 'check_ms_info_leak',
       'check_cve_22536', 'check_snc', 'router_scan', 'tms_discover',
@@ -8271,7 +8292,7 @@ function showCtxMenu(e, sid) {
       // primitive a HANA node can never obtain, so it is dead here.
       'ssh_harvest', 'ssh_harvest_root', 'ssh_test_keys',
     ];
-    for (const a of HANA_IRRELEVANT_ACTIONS) hidden[a] = true;
+    for (const a of NON_NW_IRRELEVANT_ACTIONS) hidden[a] = true;
     // Gateway recon (Check GW / unauth RFC_SYSTEM_INFO) stays available
     // IF a 33xx gateway port was actually detected on this host — an
     // unusual HANA + standalone-gwrd co-location where the gateway is a
@@ -8740,6 +8761,25 @@ function hideHostControlCtxMenu() {
   if (el) el.classList.remove('visible');
 }
 
+function getHostControlSuggestedActions(hn, host) {
+  // Phase guidance for a Host Agent (#91).  The agent only becomes a
+  // lateral-pivot once it confers OS-exec (sapadm) or is pwned AND has
+  // co-located SAP systems linked; until then there is nothing to recommend
+  // (it is a discovered host service, not yet an attack step).
+  if (!hn) return [];
+  const confers = !!(hn.os_exec_capable || hn.pwned);
+  const colocated = (hn.linked_sids && hn.linked_sids.length)
+    ? hn.linked_sids : (hn.managed_sids || []);
+  const s = [];
+  if (confers && colocated.length) {
+    s.push({icon: '💥', label: 'Blast Radius (what falls)',
+            action: 'hostcontrol_blast_forward'});
+    s.push({icon: '🔗', label: 'Analyze Trust Chains',
+            action: 'hostcontrol_analyze_chains'});
+  }
+  return s.slice(0, 3);
+}
+
 function showHostControlCtxMenu(e, host) {
   e.preventDefault();
   e.stopPropagation();
@@ -8754,6 +8794,25 @@ function showHostControlCtxMenu(e, host) {
   const _unlockItem = document.getElementById('hc-ctx-unlock');
   if (_lockItem) _lockItem.style.display = _hn.locked ? 'none' : '';
   if (_unlockItem) _unlockItem.style.display = _hn.locked ? '' : 'none';
+  // Suggested next actions (Phase-5 workflow guidance), mirroring the SCC
+  // menu: a .ctx-suggested block at the top + highlight the matching items.
+  let oldSugg = menu.querySelector('.ctx-suggested');
+  if (oldSugg) oldSugg.remove();
+  const suggestions = getHostControlSuggestedActions(_hn, host);
+  if (suggestions.length > 0) {
+    const suggDiv = document.createElement('div');
+    suggDiv.className = 'ctx-suggested';
+    suggDiv.innerHTML = '<div class="ctx-suggested-hdr">Suggested Next</div>'
+      + suggestions.map(s =>
+        `<div class="ctx-suggest-item" data-action="${s.action}">${s.icon} ${s.label}</div>`
+      ).join('');
+    menu.insertBefore(suggDiv, menu.firstChild);
+  }
+  menu.querySelectorAll('.ctx-item.ctx-highlighted').forEach(el => el.classList.remove('ctx-highlighted'));
+  const suggActions = new Set(suggestions.map(s => s.action));
+  menu.querySelectorAll('.ctx-item[data-action]').forEach(item => {
+    if (suggActions.has(item.getAttribute('data-action'))) item.classList.add('ctx-highlighted');
+  });
   menu.classList.add('visible');
   const w = menu.offsetWidth || 240;
   const h = menu.offsetHeight || 80;
@@ -8767,7 +8826,7 @@ function showHostControlCtxMenu(e, host) {
   const menu = document.getElementById('hostcontrol-ctx-menu');
   if (!menu) return;
   menu.addEventListener('click', function (e) {
-    const item = e.target.closest('.ctx-item[data-action]');
+    const item = e.target.closest('.ctx-item[data-action], .ctx-suggest-item[data-action]');
     if (!item || item.classList.contains('disabled')) return;
     const action = item.getAttribute('data-action');
     hideHostControlCtxMenu();
@@ -8775,6 +8834,13 @@ function showHostControlCtxMenu(e, host) {
     if (!host) return;
     if (action === 'hostcontrol_details') {
       showHostControlDetail(host);
+    } else if (action === 'hostcontrol_blast_forward') {
+      // Owning the Host Agent (OS-exec as sapadm) owns every co-located SAP
+      // box — flood what falls, anchored on the HOSTCTL:<host> sentinel the
+      // trust graph walks (#91).
+      floodBlastRadius('HOSTCTL:' + host, 'forward');
+    } else if (action === 'hostcontrol_analyze_chains') {
+      analyzeChains();
     } else if (action === 'lock_host') {
       // Issue #85 — host-scoped lock on the Host Agent's box (covers every
       // co-located SAP system too).  Reason optional at lock time.
@@ -8823,6 +8889,7 @@ function showHostControlDetail(host, opts) {
   panel.innerHTML = `
     <span class="close-btn" onclick="_closeDetailPanel()">&times;</span>
     <h3>&#9881; SAP(Host)Control &mdash; ${escHtml(host)}</h3>
+    ${renderPhaseProgress(getHostControlPhaseProgress(hn))}
     <div class="detail-section">
       <div class="detail-row"><span class="detail-key">Host</span><span class="detail-val">${escHtml(hn.host || host)}</span></div>
       <div class="detail-row"><span class="detail-key">SAPHostControl</span><span class="detail-val">${escHtml(ports)}</span></div>
@@ -12135,6 +12202,42 @@ function getBTPPhaseProgress(bn) {
   }));
 }
 
+function getHostControlPhaseProgress(hn) {
+  // 5-phase view aligned with the SAP / SCC / BTP bars (#91):
+  //   Scan    — Host Agent fingerprinted (reachable / version / source)
+  //   Vulns   — version-based CVE bucketing produced any hit
+  //   Exploit — OS-exec as sapadm confirmed, or the agent is pwned
+  //   Extract — credentials / secrets harvested off the host
+  //   Move    — a co-located SAP system has been compromised via this host
+  if (!hn) return [];
+  const scanned = !!(hn.reachable || hn.version || hn.fingerprint_source);
+  const vulnsChecked = !!((hn.cves_confirmed || []).length
+                          || (hn.cves_suspected || []).length
+                          || (hn.cve_details || []).length);
+  const exploited = !!(hn.os_exec_capable || hn.pwned);
+  // Extract keys ONLY on concrete captured credentials — NOT on hn.findings.
+  // Every Host Agent carries auto-attached recon/ATT&CK findings from the
+  // moment it is discovered (_attach_hostcontrol_attack_findings), so a
+  // findings-based gate lit the Extract pip green on a bare fresh scan.
+  // This mirrors the SAP / SCC / BTP bars, which all gate Extract on real
+  // extraction artifacts (secstore entries, keystore, cleartext secrets).
+  const extracted = !!((hn.credentials || []).length);
+  const colocated = (hn.linked_sids && hn.linked_sids.length)
+    ? hn.linked_sids : (hn.managed_sids || []);
+  const moved = colocated.some(s => {
+    const tgt = (mapState.nodes || {})[((s || '') + '').toUpperCase()]
+             || (mapState.nodes || {})[s];
+    return tgt && tgt.pwned;
+  });
+  const flags = [scanned, vulnsChecked, exploited, extracted, moved];
+  let activeIdx = flags.findIndex(f => !f);
+  if (activeIdx === -1) activeIdx = flags.length;
+  const labels = ['Scan', 'Vulns', 'Exploit', 'Extract', 'Move'];
+  return labels.map((label, i) => ({
+    label, done: flags[i], active: i === activeIdx,
+  }));
+}
+
 function renderPhaseProgress(phases) {
   if (!phases || !phases.length) return '';
   const parts = ['<div class="phase-progress" title="Assessment phase — filled = done, ring = next step">'];
@@ -12774,7 +12877,7 @@ function showDetails(sid, opts) {
         return `<div class="detail-row"><span class="detail-key"${keyTitle?` title="${keyTitle}"`:''}>${escHtml(keyTxt)}</span><span class="detail-val">${escHtml(i.ip)}${ports ? ' — Ports: '+ports : ''}<span class="detail-del-btn" title="Remove this instance from the map (durable — re-scans won't re-add it)" onclick="removeInstance('${escJsq(n.sid)}','${instKey(i.instance_nr)}')">&#10005;</span></span></div>`;
       }).join('')}
       ${(n.instances || []).length === 0 ? '<div class="detail-row"><span class="detail-val" style="color:#d29922">&#9888; No instances — host-level actions unavailable until a re-scan.</span></div>' : ''}
-      ${(n.suppressed_instance_nrs && n.suppressed_instance_nrs.length) ? `<div class="detail-row"><span class="detail-key">Suppressed</span><span class="detail-val" style="color:#8b949e">${n.suppressed_instance_nrs.map(nr => `${escHtml(nr)} <span class="detail-action-btn" onclick="restoreInstance('${escJsq(n.sid)}','${instKey(nr)}')">restore</span> <span class="detail-action-btn" title="Clear the deletion record so future scans can re-discover this instance from scratch. The cached row is discarded — restore stops working for this NN after a forget." onclick="forgetSuppression('${escJsq(n.sid)}','${instKey(nr)}')">forget</span>`).join(', ')}</span></div>` : ''}
+      ${(n.suppressed_instance_nrs && n.suppressed_instance_nrs.length) ? `<div class="detail-row"><span class="detail-key">Suppressed</span><span class="detail-val" style="color:#8b949e">${n.suppressed_instance_nrs.map(nr => `${escHtml(nr)} <span class="detail-action-btn" title="Re-add this manually-removed instance to the map (undo the ✕). The cached row is kept, so restore stays available until you 'forget' it." onclick="restoreInstance('${escJsq(n.sid)}','${instKey(nr)}')">restore</span> <span class="detail-action-btn" title="Clear the deletion record so future scans can re-discover this instance from scratch. The cached row is discarded — restore stops working for this NN after a forget." onclick="forgetSuppression('${escJsq(n.sid)}','${instKey(nr)}')">forget</span>`).join(', ')}</span></div>` : ''}
     </div>
     <div class="detail-section">
       <h4>Open Ports</h4>
@@ -21940,6 +22043,19 @@ function _reapplyBlast() {
     const sid = el.getAttribute('data-sid');
     if (sid === _blastState.anchor) {
       _attachBlastOutline(el, '#ffffff', true);   // the anchor, dashed white
+      return;
+    }
+    const meta = nodes[sid];
+    if (meta) _attachBlastOutline(el, _blastRingColor(meta.hop), false);
+  });
+  // Host Agent boxes carry data-hostctl (not data-sid); their trust-graph id
+  // is the "HOSTCTL:<host>" sentinel (#91).  Outline them too so a flood
+  // anchored on a Host Agent shows its own dashed ring, and a Host Agent that
+  // lands in another node's reachable set / exposure cone is lit by hop.
+  document.querySelectorAll('g.node-box[data-hostctl]').forEach(function(el) {
+    const sid = 'HOSTCTL:' + el.getAttribute('data-hostctl');
+    if (sid === _blastState.anchor) {
+      _attachBlastOutline(el, '#ffffff', true);
       return;
     }
     const meta = nodes[sid];
