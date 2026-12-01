@@ -69,7 +69,8 @@ _HOP_SEV_LOW = 2        # floor (also: a downgraded untested hop)
 
 
 def _hop_severity(conn, is_trusted: bool, is_sso2: bool,
-                  is_dbcon: bool, is_tms: bool) -> int:
+                  is_dbcon: bool, is_tms: bool,
+                  is_hostagent: bool = False) -> int:
     """Severity of a single attack hop, 5 (CRITICAL) down to 2 (LOW).
 
     The ranking tracks the technique the hop's ``method`` caption names,
@@ -78,15 +79,15 @@ def _hop_severity(conn, is_trusted: bool, is_sso2: bool,
     * trusted RFC or a forged MYSAPSSO2 ticket need **no password** and
       let the attacker act as any user — CRITICAL (5);
     * a hop that lands SAP_ALL-equivalent rights — a BAPI call with
-      SAP_ALL, a direct-DB user plant (DBCON), or a TMS transport edge —
-      HIGH (4);
+      SAP_ALL, a direct-DB user plant (DBCON), a TMS transport edge, or a
+      SAP Host Agent OS-exec pivot (sapadm) — HIGH (4);
     * a plain RFC logon that still has to authenticate — MEDIUM (3).
 
     An *untested* edge (the destination exists on the source's disk but
     the logon has not been proven) is only a candidate, so it is knocked
-    down one rung, with LOW (2) as the floor.  Passwordless, DBCON and
-    TMS edges are never treated as untested here — matching the caption
-    logic, which does not tag them ``— UNTESTED`` either.
+    down one rung, with LOW (2) as the floor.  Passwordless, DBCON, TMS
+    and Host-Agent edges are never treated as untested here — matching
+    the caption logic, which does not tag them ``— UNTESTED`` either.
 
     Pure and side-effect-free: ``conn`` may be a real ``RFCConnection``
     or one of the synthetic edge objects the BFS builds, so every
@@ -94,12 +95,14 @@ def _hop_severity(conn, is_trusted: bool, is_sso2: bool,
     """
     if is_trusted or is_sso2:
         sev = _HOP_SEV_CRITICAL
-    elif getattr(conn, "has_sap_all", False) or is_dbcon or is_tms:
+    elif (getattr(conn, "has_sap_all", False)
+          or is_dbcon or is_tms or is_hostagent):
         sev = _HOP_SEV_HIGH
     else:
         sev = _HOP_SEV_MEDIUM
     untested = not getattr(conn, "tested", False)
-    if untested and not (is_trusted or is_sso2 or is_dbcon or is_tms):
+    if untested and not (is_trusted or is_sso2 or is_dbcon
+                         or is_tms or is_hostagent):
         sev = max(_HOP_SEV_LOW, sev - 1)
     return sev
 
@@ -205,6 +208,8 @@ def _entry_description(method: str) -> str:
         "trusted_rfc": "Trusted RFC (passwordless)",
         "pse_stolen": "Stolen SAPSYS PSE — forge MYSAPSSO2 tickets",
         "secstore_direct": "SecStore password extraction",
+        "hostagent_osexec":
+            "SAP Host Agent OS-exec (sapadm via SAPHostControl.CGI)",
         "btp_destination_leak":
             "BTP destination cleartext capture (cloud → on-prem)",
     }
@@ -344,34 +349,80 @@ def _build_adjacency(state: SAPMAPState) -> dict:
                 adj[src_node.sid] = []
             adj[src_node.sid].append((tgt_sid, synthetic))
 
+    # SAP Host Agent (SAPHostControl, #91) OS-exec pivot edges.  A Host
+    # Agent that confers an OS shell as <sid>adm/sapadm (os_exec_capable)
+    # or is already pwned owns the whole host — hence every co-located SAP
+    # instance on it.  Modeled as synthetic edges HOSTCTL:<host> -> each
+    # co-located SAPNode SID, has_sap_all=True (OS exec as <sid>adm ==
+    # SAP_ALL-equivalent), so the walk propagates onward through them.
+    # Only emitted when the agent actually confers control, so a
+    # merely-discovered Host Agent draws no speculative chain edge.
+    # HostControlNode lives OUTSIDE state.nodes, so this block is the only
+    # place the trust graph learns about a Host Agent; its SID is the
+    # "HOSTCTL:<host>" sentinel (mirroring the "BTP:<uuid8>" entry
+    # sentinel), which carries no state.nodes lookup anywhere in the walk.
+    for host, hc in (state.host_control_nodes or {}).items():
+        if not (getattr(hc, "os_exec_capable", False)
+                or getattr(hc, "pwned", False)):
+            continue
+        src_sid = f"HOSTCTL:{host}"
+        seen_tgt: set = set()
+        for raw in (list(getattr(hc, "linked_sids", None) or [])
+                    + list(getattr(hc, "managed_sids", None) or [])):
+            tgt_sid = (raw or "").strip().upper()
+            if (not tgt_sid or tgt_sid in seen_tgt
+                    or tgt_sid not in state.nodes):
+                continue
+            seen_tgt.add(tgt_sid)
+            synthetic = type("HostAgentEdge", (), {
+                "source_sid":       src_sid,
+                "target_sid":       tgt_sid,
+                "destination_name": f"SAPHostControl@{host}",
+                "rfc_user":         "sapadm",
+                # OS shell as <sid>adm == SAP_ALL-equivalent on the box.
+                "has_sap_all":      True,
+                "trusted_system":   False,
+                "trust_type":       "hostagent_osexec",
+                "tested":           bool(getattr(hc, "pwned", False)),
+                "logon_successful": True,
+                "client":           "",
+            })()
+            if src_sid not in adj:
+                adj[src_sid] = []
+            adj[src_sid].append((tgt_sid, synthetic))
+
     return adj
 
 
 def _edge_kind(conn) -> tuple:
     """Classify an edge for captioning / severity / untested logic.
 
-    Returns ``(is_trusted, is_sso2, is_dbcon, is_tms, hop_untested)``.
-    ``hop_untested`` is the single predicate that drives the caption
-    ``— UNTESTED`` suffix, the ``[untested]`` description tag, the severity
-    clamp and the ``ChainHop.untested`` flag, so they can never drift.
-    Pure; every attribute read is guarded for the synthetic edge objects.
+    Returns ``(is_trusted, is_sso2, is_dbcon, is_tms, is_hostagent,
+    hop_untested)``.  ``hop_untested`` is the single predicate that drives
+    the caption ``— UNTESTED`` suffix, the ``[untested]`` description tag,
+    the severity clamp and the ``ChainHop.untested`` flag, so they can
+    never drift.  Pure; every attribute read is guarded for the synthetic
+    edge objects.
     """
     is_trusted = bool(getattr(conn, "trusted_system", False))
     tt = getattr(conn, "trust_type", "")
     is_sso2 = (tt == "strustsso2")
     is_dbcon = (tt == "dbcon_direct")
     is_tms = (tt == "tmsadm_rfc")
+    is_hostagent = (tt == "hostagent_osexec")
     untested = not getattr(conn, "tested", False)
     hop_untested = (untested and not is_trusted and not is_sso2
-                    and not is_dbcon and not is_tms)
-    return is_trusted, is_sso2, is_dbcon, is_tms, hop_untested
+                    and not is_dbcon and not is_tms and not is_hostagent)
+    return (is_trusted, is_sso2, is_dbcon, is_tms, is_hostagent,
+            hop_untested)
 
 
 def _make_hop(source_sid: str, target_sid: str, conn) -> ChainHop:
     """Build the :class:`ChainHop` for one edge — the single source of the
     technique caption, description tags and per-hop severity shared by the
     chain enumerator and the blast-radius flood."""
-    is_trusted, is_sso2, is_dbcon, is_tms, hop_untested = _edge_kind(conn)
+    (is_trusted, is_sso2, is_dbcon, is_tms, is_hostagent,
+     hop_untested) = _edge_kind(conn)
     has_sap_all = bool(getattr(conn, "has_sap_all", False))
     if is_tms:
         method = ("TMSADM RFC "
@@ -383,6 +434,8 @@ def _make_hop(source_sid: str, target_sid: str, conn) -> ChainHop:
                    + ("PWNED" if has_sap_all
                        else "reachable — planted user pending")
                    + ")")
+    elif is_hostagent:
+        method = "SAP Host Agent OS-exec (sapadm via SAPHostControl.CGI)"
     elif is_sso2:
         method = "Forged MYSAPSSO2 ticket (STRUSTSSO2)"
     elif is_trusted:
@@ -405,11 +458,13 @@ def _make_hop(source_sid: str, target_sid: str, conn) -> ChainHop:
             (f"via {dest_name}" if dest_name else "")
             + (" [dbcon]" if is_dbcon else "")
             + (" [tms]" if is_tms else "")
+            + (" [hostagent]" if is_hostagent else "")
             + (" [strustsso2]" if is_sso2 else "")
             + (" [trusted]" if is_trusted else "")
             + (" [untested]" if hop_untested else "")
         ).strip(),
-        severity=_hop_severity(conn, is_trusted, is_sso2, is_dbcon, is_tms),
+        severity=_hop_severity(conn, is_trusted, is_sso2, is_dbcon,
+                               is_tms, is_hostagent),
         untested=hop_untested,
     )
 
@@ -422,7 +477,7 @@ def _edge_propagates(conn) -> bool:
     landing system, so the walk continues *past* it.  A plain RFC logon —
     or a merely-reachable DBCON/TMS edge — reaches the target but does not
     by itself grant onward pivot, so the walk stops there."""
-    is_trusted, is_sso2, _, _, _ = _edge_kind(conn)
+    is_trusted, is_sso2, _, _, _, _ = _edge_kind(conn)
     return bool(getattr(conn, "has_sap_all", False) or is_trusted or is_sso2)
 
 
@@ -448,6 +503,13 @@ def _entry_points(state: SAPMAPState) -> list:
         if not getattr(sub, "pwned", False):
             continue
         entries.append((f"BTP:{uuid[:8]}", "btp_destination_leak"))
+    # SAP Host Agents that confer OS-exec (sapadm) or are already pwned are
+    # attack origins: popping the host agent owns the box and every
+    # co-located SAP instance.  Uses the "HOSTCTL:<host>" sentinel the
+    # adjacency builds synthetic pivot edges from (#91).
+    for host, hc in (state.host_control_nodes or {}).items():
+        if getattr(hc, "pwned", False) or getattr(hc, "os_exec_capable", False):
+            entries.append((f"HOSTCTL:{host}", "hostagent_osexec"))
     return entries
 
 
