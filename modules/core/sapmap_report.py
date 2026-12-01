@@ -131,6 +131,25 @@ def _instance_role_counts(state: SAPMAPState) -> dict:
     return counts
 
 
+_ROLE_ORDER = ("ASCS", "SCS", "ERS", "PAS", "AAS", "J", "G", "W", "HDB", "SMDA")
+
+
+def _node_instance_roles(node) -> str:
+    """Distinct SAP instance roles on ONE node (#248), e.g. 'ASCS · PAS', so
+    the inventory shows which host carries ASCS vs PAS vs AAS rather than only
+    a landscape rollup.  SAProuter relays carry no roles.  '' when none."""
+    if "SAPROUTER" in (getattr(node, "system_type", "") or "").upper():
+        return ""
+    seen = []
+    for inst in (getattr(node, "instances", None) or []):
+        r = (getattr(inst, "instance_type", "") or "").strip()
+        if r and r not in seen:
+            seen.append(r)
+    ordered = ([r for r in _ROLE_ORDER if r in seen]
+               + sorted(set(seen) - set(_ROLE_ORDER)))
+    return " · ".join(ordered)
+
+
 def _format_role_counts(counts: dict) -> str:
     """Render role counts as a sorted summary string: 'ASCS 2 · PAS 3 · AAS 1'.
 
@@ -139,7 +158,7 @@ def _format_role_counts(counts: dict) -> str:
     """
     if not counts:
         return ""
-    _order = ("ASCS", "SCS", "ERS", "PAS", "AAS", "J", "G", "W", "HDB", "SMDA")
+    _order = _ROLE_ORDER
     seen = set(counts)
     parts = [f"{r} {counts[r]}" for r in _order if r in counts]
     for r in sorted(seen - set(_order)):
@@ -206,6 +225,13 @@ def _executive_summary(state: SAPMAPState) -> list:
         *([("SAP instance roles",
             _format_role_counts(_instance_role_counts(state)))]
           if _instance_role_counts(state) else []),
+        # SNC-enforced count — HTML/MD parity (the HTML KPI card had it, the
+        # Markdown summary did not).  Shown only when at least one system is
+        # SNC-enforced so clean/empty landscapes aren't padded.
+        *([("SNC-enforced systems",
+            f"{_count_snc_enforced(state)} (RFC-over-SNC — need a looted "
+            f"PSE or operator SNC posture to reach them)")]
+          if _count_snc_enforced(state) else []),
         ("SAP Cloud Connectors",
          f"{scc_count} ({scc_pwned} with cracked admin)" if scc_count else "0"),
         ("BTP subaccounts",
@@ -874,8 +900,10 @@ def _per_system_table(state: SAPMAPState) -> list:
         prd = "✓" if n.is_production else ""
         posture = getattr(n, "snc_posture", "")
         posture_label = _SNC_POSTURE_LABEL.get(posture, posture or "—")
+        roles = _node_instance_roles(n)
+        type_cell = _esc(n.system_type) + (f" ({_esc(roles)})" if roles else "")
         out.append(
-            f"| {sid} | {_esc(n.system_type)} | {_esc(n.os_type)} | "
+            f"| {sid} | {type_cell} | {_esc(n.os_type)} | "
             f"{_esc(n.db_type)} | {_esc(n.hostname or n.ip)} | "
             f"{_esc(posture_label)} | "
             f"{pwned} | {prd} | {crit_count} | {rfc_creds} |"
@@ -5462,10 +5490,13 @@ def build_html_report(state: SAPMAPState,
                 f'{_hesc(posture_label)}</span>')
         else:
             posture_cell = f'<span class="muted">{_hesc(posture_label)}</span>'
+        roles = _node_instance_roles(n)
+        type_html = _hesc(n.system_type or "—") + (
+            f' <span class="muted">({_hesc(roles)})</span>' if roles else "")
         inv_rows += (
             f'<tr>'
             f'<td class="mono"><b>{_hesc(sid)}</b></td>'
-            f'<td>{_hesc(n.system_type or "—")}</td>'
+            f'<td>{type_html}</td>'
             f'<td>{_hesc(n.os_type or "—")}</td>'
             f'<td>{_hesc(n.db_type or "—")}</td>'
             f'<td class="mono">{_hesc(n.hostname or n.ip or "—")}</td>'
