@@ -96,6 +96,7 @@ Supported actions:
     # Issue #85 — host-scoped lock guardrail (scoping)
     lock_host, unlock_host,
     lock_scc, unlock_scc,
+    lock_hostcontrol, unlock_hostcontrol,
     lock_btp_subaccount, unlock_btp_subaccount,
     lock_whitelist_add, lock_whitelist_remove,
     # Macros (expanded at load time into multiple sub-steps)
@@ -1355,6 +1356,24 @@ def _map_step(step: dict) -> tuple:
             "by":     step.get("by", ""),
         }, True)
 
+    if action == "lock_hostcontrol":
+        # Lock a SAP(Host)Control / Host Agent host (#91).  Host-scoped:
+        # every co-located SAP system on the same box is covered too.
+        #   target: Host Agent host (IP or hostname — what the map shows)
+        #   reason: free-text reason
+        return ("POST", f"/api/hostcontrol/{target}/lock", {
+            "reason": step.get("reason", ""),
+            "by":     step.get("by", ""),
+        }, True)
+
+    if action == "unlock_hostcontrol":
+        # Unlock a SAP(Host)Control / Host Agent host.  Non-empty reason
+        # required (the backend rejects a blank reason with HTTP 400).
+        return ("POST", f"/api/hostcontrol/{target}/unlock", {
+            "reason": step.get("reason", ""),
+            "by":     step.get("by", ""),
+        }, True)
+
     if action == "lock_btp_subaccount":
         # Lock a BTP subaccount (UUID-keyed, since a subaccount has no
         # host).  The destination-pull endpoints refuse to run against
@@ -1554,6 +1573,9 @@ _ACTION_LABELS = {
     "router_scan":            "Scanning internal net via SAProuter",
     "layout":                 "Rearranging map",
     "sleep":                  "Pausing",
+    # Issue #85/#91 — host-scoped lock guardrail (Host Agent)
+    "lock_hostcontrol":       "Locking Host Agent host",
+    "unlock_hostcontrol":     "Unlocking Host Agent host",
     # BTP (cloud) actions
     "btp_set_token":              "Storing BTP token",
     "btp_enumerate":              "Enumerating BTP cloud topology",
