@@ -431,8 +431,10 @@ def clear_snc_identity() -> str:
 @mcp.tool()
 def configure_system(sid: str, system_type: str = "",
                      db_type: str = "", os_type: str = "",
-                     saprouter: str = "") -> str:
-    """Configure system metadata for a node (type, DB, OS, SAProuter).
+                     saprouter: str = "",
+                     gw_source_ip: str = "", snc_partnername: str = "") -> str:
+    """Configure system metadata for a node (type, DB, OS, SAProuter,
+    GW source IP, SNC partner name).
 
     Args:
         sid: Target system SID
@@ -440,6 +442,11 @@ def configure_system(sid: str, system_type: str = "",
         db_type: HDB (HANA), ADA (MaxDB), MSS (MSSQL), ORA (Oracle), DB6 (DB2)
         os_type: Linux, Windows NT, AIX, etc.
         saprouter: SAProuter route string
+        gw_source_ip: Source IP the GW SAPXPG F_SAP_INIT advertises, so
+            SAProuter/NAT runs don't hang at P3 (#79/#232). Every GW-touching
+            exploit on this node inherits it. Pass "-" to clear (auto-detect).
+        snc_partnername: SNC partner name for authenticated SNC connections
+            (mirrors the GUI "Add SNC Name" override). Pass "-" to clear.
     """
     results = {}
     if system_type:
@@ -454,6 +461,16 @@ def configure_system(sid: str, system_type: str = "",
     if saprouter:
         results["saprouter"] = _api("POST", f"/api/node/{sid}/set_saprouter",
                                     {"saprouter": saprouter})
+    # A literal "-" clears the field (an empty default means "leave unchanged",
+    # so there has to be an explicit clear sentinel).
+    if gw_source_ip:
+        results["gw_source_ip"] = _api(
+            "POST", f"/api/node/{sid}/set_gw_source_ip",
+            {"gw_source_ip": "" if gw_source_ip == "-" else gw_source_ip})
+    if snc_partnername:
+        results["snc_partnername"] = _api(
+            "POST", f"/api/node/{sid}/set_snc_name",
+            {"snc_partnername": "" if snc_partnername == "-" else snc_partnername})
     return json.dumps(results)
 
 

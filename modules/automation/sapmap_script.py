@@ -60,6 +60,7 @@ Supported actions:
     # Node identity / metadata overrides
     set_sid, set_instance_nr, remove_instance, forget_suppression,
     set_type, set_db_type, set_os_type, set_telnet_override,
+    set_gw_source_ip, set_snc_name,
     # SAProuter
     set_saprouter, check_router_info, router_scan,
     # SNC client identity (looted PSE, issue #137)
@@ -862,6 +863,24 @@ def _map_step(step: dict) -> tuple:
             "os_type": (step.get("os_type") or "").strip(),
         }, False)
 
+    if action == "set_gw_source_ip":
+        # Pin node.gw_source_ip — the source IP the GW SAPXPG F_SAP_INIT
+        # advertises, so SAProuter/NAT runs don't hang at P3 (#79/#232).
+        # "" clears it (auto-detect).  Every GW-touching exploit on this
+        # node inherits it; no per-verb threading needed.
+        return ("POST", f"/api/node/{target}/set_gw_source_ip", {
+            "gw_source_ip": (step.get("gw_source_ip") or "").strip(),
+        }, False)
+
+    if action == "set_snc_name":
+        # Set node.snc_partnername — the SNC partner name used for
+        # authenticated SNC connections (mirrors the GUI "Add SNC Name"
+        # override; the unauth harvest itself rides check_snc/add_system).
+        # "" clears it.
+        return ("POST", f"/api/node/{target}/set_snc_name", {
+            "snc_partnername": (step.get("snc_partnername") or "").strip(),
+        }, False)
+
     if action == "set_telnet_override":
         # Override the AS Java admin telnet host:port (5NN08) with a
         # tunnel endpoint.  Empty string clears the override.
@@ -1573,7 +1592,19 @@ _ACTION_LABELS = {
     "set_type":                   "Setting system type",
     "set_db_type":                "Setting DB type",
     "set_os_type":                "Setting OS type",
+    "set_gw_source_ip":           "Pinning GW source IP",
+    "set_snc_name":               "Setting SNC partner name",
     "set_telnet_override":        "Setting telnet override",
+    # Issue #85 — host-scoped lock guardrail verbs (so the activity bar
+    # shows a label, not the raw action id)
+    "lock_host":                  "Locking host",
+    "unlock_host":                "Unlocking host",
+    "lock_scc":                   "Locking Cloud Connector",
+    "unlock_scc":                 "Unlocking Cloud Connector",
+    "lock_btp_subaccount":        "Locking BTP subaccount",
+    "unlock_btp_subaccount":      "Unlocking BTP subaccount",
+    "lock_whitelist_add":         "Adding auto-lock rule",
+    "lock_whitelist_remove":      "Removing auto-lock rule",
     # Scan / discovery
     "standard_scan":              "Standard scan",
     "rfc_system_info":            "Probing RFC system info",
