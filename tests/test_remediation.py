@@ -42,6 +42,10 @@ def test_every_capability_in_attack_map_has_remediation_or_explicit_exemption():
         "recon.wd_fingerprint", "recon.wd_backends",
         "recon.scc_fingerprint", "recon.scc_relay",
         "recon.btp_subaccount_enum",
+        # SAP Host Agent discovery (#91) — info-only fingerprinting of the
+        # host-level management service, same class as recon.scc_fingerprint.
+        # The real fix lives on exploit.hostagent_osexec (catalogued).
+        "recon.hostagent_fingerprint",
         # RFC_SYSTEM_INFO leak — pre-auth info-disclosure that SAP
         # accepts by design (SAP Note 927637 clarifies).  Awareness only.
         "recon.rfc_system_info_leak",
