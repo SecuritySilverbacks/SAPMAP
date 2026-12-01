@@ -3573,6 +3573,7 @@ class SAPMAPState:
         existing = self.host_control_nodes.get(host)
         if existing is None:
             self.host_control_nodes[host] = hc
+            self._attach_hostcontrol_attack_findings(hc)
             return hc
         # Discovery fields — accumulate / fill-only.
         for p, lbl in (getattr(hc, "ports", None) or {}).items():
@@ -3596,7 +3597,74 @@ class SAPMAPState:
         # Carry a fresh discovery finding over if the entity had none.
         if getattr(hc, "findings", None) and not existing.findings:
             existing.findings = list(hc.findings)
+        self._attach_hostcontrol_attack_findings(existing)
         return existing
+
+    def _attach_hostcontrol_attack_findings(self, hc) -> None:
+        """Attach ATT&CK-tagged findings to a Host Agent so its activity
+        shows on the ATT&CK heatmap / Navigator layer / report coverage (#91).
+
+        HostControlNodes live OUTSIDE state.nodes, so the global findings
+        bus' ``_persist_to_node`` (which resolves via ``get_node`` against
+        state.nodes) can never reach them.  These findings are therefore
+        written directly onto ``hc.findings``, deduped by name, with the
+        technique IDs resolved from the capability key so the ATT&CK /
+        compliance catalogs stay the single source of truth.  Idempotent:
+        safe to re-run on every discovery/merge pass.
+        """
+        if hc is None:
+            return
+        host = getattr(hc, "host", "") or "?"
+        try:
+            from sapmap_attack import techniques_for
+        except Exception:
+            return
+        try:
+            from sapmap_compliance import frameworks_for
+        except Exception:
+            frameworks_for = lambda _k: []   # noqa: E731
+
+        def _add(name: str, severity, capability: str) -> None:
+            for f in (hc.findings or []):
+                if getattr(f, "name", "") == name:
+                    # Already present — upgrade severity when this pass is
+                    # higher (the OS-exec finding goes HIGH -> CRITICAL once
+                    # the box is pwned), but never downgrade.  Dedup-by-name
+                    # alone would otherwise freeze the first severity.
+                    try:
+                        if int(getattr(f, "severity", 0) or 0) < int(severity):
+                            f.severity = severity
+                    except (TypeError, ValueError):
+                        pass
+                    return
+            tids = list(techniques_for(capability) or [])
+            if not tids:
+                return
+            try:
+                tags = list(frameworks_for(capability) or [])
+            except Exception:
+                tags = []
+            hc.findings.append(Finding(
+                name=name,
+                severity=severity,
+                description=f"SAP Host Agent (SAPHostControl) on {host}",
+                detail=capability,
+                attack_techniques=tids,
+                compliance_tags=tags,
+            ))
+
+        # Discovery — the Host Agent was fingerprinted on the host.
+        _add(f"SAP Host Agent discovered on {host} "
+             f"(SAPHostControl 1128/1129)",
+             Severity.INFO, "recon.hostagent_fingerprint")
+        # OS-exec capability / pwn — an OS shell as <sid>adm/sapadm owns
+        # every co-located SAP instance on the box.
+        if getattr(hc, "os_exec_capable", False) or getattr(hc, "pwned", False):
+            sev = (Severity.CRITICAL if getattr(hc, "pwned", False)
+                   else Severity.HIGH)
+            _add(f"SAP Host Agent OS-exec (sapadm) on {host} "
+                 f"— owns every co-located SAP system",
+                 sev, "exploit.hostagent_osexec")
 
     def dedupe_scc_nodes(self) -> list:
         """Collapse duplicate SCC nodes that reference the same host
