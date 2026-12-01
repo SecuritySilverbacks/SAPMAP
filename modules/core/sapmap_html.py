@@ -7433,6 +7433,15 @@ function showCtxMenu(e, sid) {
   // catalogue is therefore irrelevant on it; a dedicated hide-list
   // below keeps its context menu focused on DB/host-level actions.
   const isHanaDb = sysType === 'HANA';
+  // The sibling non-NetWeaver appliance types (BusinessObjects / Content
+  // Server / MDM) have no ABAP/Java stack, no SAP gateway, no message
+  // server, no ICM, no transport system and no RFC surface either — so the
+  // same NetWeaver-application hide-list that focuses the HANA menu applies
+  // to them, keeping their menu to generic + scan + host-OS actions.
+  const isNonNetWeaverAppliance = isHanaDb
+    || sysType === 'BUSINESSOBJECTS'
+    || sysType === 'CONTENT_SERVER'
+    || sysType === 'MDM';
   // Strict "dedicated Web Dispatcher" check.  We can't use
   // n.is_web_dispatcher here — that flag goes True for ANY node
   // whose ICM port fingerprints as a WD, including Java NW
@@ -7465,11 +7474,15 @@ function showCtxMenu(e, sid) {
   //                           gates the Unregister menu item — nothing
   //                           to clean up otherwise.
   const _cve58240Evidence = n && n.cve_2026_58240_evidence;
+  // Gate the Register (destructive write) item on evidence that the opcode
+  // family is actually RECOGNISED on the target — not merely that the
+  // read-only check ran.  'no_broadcast' (inconclusive) and
+  // 'confirmed_patched' do NOT recognise the opcode family, so offering a
+  // rogue-registration write there contradicts the item's own hint; they
+  // leave the item hidden instead.
   const hasCve58240Check = n && (
       _cve58240Evidence === 'opcode_recognised'
-      || _cve58240Evidence === 'confirmed_vulnerable'
-      || _cve58240Evidence === 'no_broadcast'
-      || _cve58240Evidence === 'confirmed_patched');
+      || _cve58240Evidence === 'confirmed_vulnerable');
   const hasCve58240Registered = !!(n && n.cve_2026_58240_registered);
   const hasGwPort = n && (n.instances || []).some(i => Object.entries(i.ports || {}).some(([p,s]) => s === 'gateway' || (p >= 3300 && p <= 3399)));
   const hasFindings = n && (n.findings || []).length > 0;
@@ -8237,18 +8250,21 @@ function showCtxMenu(e, sid) {
     'use_pse_as_snc':     !hasLootedPseInWallet,
   };
 
-  // HANA database node: hide the entire NetWeaver-application attack
-  // surface that can never apply to a pure DB host.  These are either
+  // Non-NetWeaver appliance (HANA / BusinessObjects / Content Server /
+  // MDM): hide the entire NetWeaver-application attack surface that can
+  // never apply to a host with no ABAP/Java stack.  These are either
   // intrinsically ABAP/Java/Gateway/Message-Server/ICM/SAProuter/
   // Web-Dispatcher/RFC/transport/SSO/evasion concepts, or they target a
   // different co-located entity (the Cloud Connector, which carries its
-  // own menu), or their enable rule can never fire on a HANA node — so
-  // they would only ever show as permanently-greyed noise.  Generic
-  // node/map actions and host-OS actions that CAN run on the Linux DB
-  // host (OS terminal, file browser, reverse shell, Linux LPE,
-  // co-location discovery) are deliberately left visible.
-  if (isHanaDb) {
-    const HANA_IRRELEVANT_ACTIONS = [
+  // own menu), or their enable rule can never fire on such a node — so
+  // they would only ever show as permanently-greyed noise, and three of
+  // them (set_gw_source_ip / check_ms_info_leak / check_snc) even showed
+  // up ENABLED on these types before this list applied.  Generic node/map
+  // actions and host-OS actions that CAN run on the underlying host (OS
+  // terminal, file browser, reverse shell, Linux LPE, co-location
+  // discovery) are deliberately left visible.
+  if (isNonNetWeaverAppliance) {
+    const NON_NW_IRRELEVANT_ACTIONS = [
       // discovery / scanning probes for surfaces a DB host doesn't have
       'check_ms', 'check_ms_info_leak',
       'check_cve_22536', 'check_snc', 'router_scan', 'tms_discover',
@@ -8275,7 +8291,7 @@ function showCtxMenu(e, sid) {
       // primitive a HANA node can never obtain, so it is dead here.
       'ssh_harvest', 'ssh_harvest_root', 'ssh_test_keys',
     ];
-    for (const a of HANA_IRRELEVANT_ACTIONS) hidden[a] = true;
+    for (const a of NON_NW_IRRELEVANT_ACTIONS) hidden[a] = true;
     // Gateway recon (Check GW / unauth RFC_SYSTEM_INFO) stays available
     // IF a 33xx gateway port was actually detected on this host — an
     // unusual HANA + standalone-gwrd co-location where the gateway is a
