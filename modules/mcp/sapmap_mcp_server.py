@@ -546,8 +546,9 @@ def check_vulnerability(sid: str, vuln: str) -> str:
             - all_gw: Check all systems for GW vulnerability
             - all_ms: Check all for MS betrusted
             - all_ms_info: Sweep MS text/dump info disclosure
+            - all_cve_58240: Sweep CVE-2026-58240 (MS ASCS_GW rogue reg.)
             - all_vulns: Full vulnerability sweep on all systems
-              (includes ms_info)
+              (includes ms_info and CVE-2026-58240)
     """
     vuln = vuln.lower().strip()
 
@@ -558,6 +559,7 @@ def check_vulnerability(sid: str, vuln: str) -> str:
         "all_cve_31324": "/api/actions/check_all_cve_31324",
         "all_cve_6287": "/api/actions/check_all_cve_6287",
         "all_cve_22536": "/api/actions/check_all_cve_22536",
+        "all_cve_58240": "/api/actions/check_all_cve_58240",
         "all_vulns": "/api/actions/check_all_vulns",
     }
     per_system = {

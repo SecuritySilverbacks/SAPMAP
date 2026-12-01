@@ -21800,7 +21800,13 @@ def create_app(api: SAPMAPApi) -> Bottle:
         data = request.json or {}
         selected = data.get("checks") or {
             "gw": True, "ms": True, "cve_31324": True,
-            "cve_6287": True, "cve_22536": True, "router_info": True,
+            "cve_6287": True, "cve_22536": True,
+            # CVE-2026-58240 (MS ASCS_GW rogue registration) is a passive
+            # pre-auth check like the other CVEs — include it in the no-body
+            # default so MCP (all_vulns) and scripted (check_all_vulns)
+            # sweeps don't silently skip the newest ABAP MS CVE.
+            "cve_58240": True,
+            "router_info": True,
             "ms_info": True,
             "default_creds": False,
         }
@@ -22044,9 +22050,14 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     hits.append("RECON")
                 if getattr(n, "cve_2022_22536_vulnerable", False):
                     hits.append("ICMAD")
+                if getattr(n, "cve_2026_58240_vulnerable", False):
+                    hits.append("CVE-2026-58240")
                 if (getattr(n, "saprouter_info", None)
                         and n.saprouter_info.get("vulnerable")):
                     hits.append("Router-InfoLeak")
+                if (getattr(n, "ms_info_leak", None)
+                        and n.ms_info_leak.get("vulnerable")):
+                    hits.append("MS-InfoLeak")
                 if n.sid in default_creds_hits:
                     hits.append("DefaultCreds")
                 if hits:
