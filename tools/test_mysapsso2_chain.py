@@ -46,9 +46,18 @@ import time
 _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TOOLS_DIR)
 
-# Module search paths (same order SAPMAP uses at runtime)
+# Module search paths — mirror the per-subdir registration that
+# ``modules/__init__.py`` performs at runtime.  We deliberately do NOT
+# add the bare ``modules`` parent dir to ``sys.path``: because this file
+# is named ``test_*`` pytest imports it during collection, and putting
+# ``.../modules`` on ``sys.path`` would expose its subpackages as
+# top-level names — most harmfully ``modules/mcp`` would shadow the
+# installed ``mcp`` SDK, breaking ``from mcp.server.fastmcp import
+# FastMCP`` in every test that later imports the MCP server.  The three
+# subdirs below cover all of this script's flat imports
+# (sap_gw_xpg_standalone, sap_pse_loot, sap_mysapsso2, sap_ticket_delivery).
 for _subdir in ("modules/exploitation", "modules/postex",
-                "modules/core", "modules"):
+                "modules/core"):
     _p = os.path.join(_ROOT, _subdir)
     if _p not in sys.path:
         sys.path.insert(0, _p)
