@@ -21,6 +21,7 @@ contract; JS validity is covered by tests/test_rendered_js.py.
 
 import sys
 import os
+import re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
@@ -87,6 +88,23 @@ class TestPhaseBar:
     def test_phase_bar_rendered_in_detail_panel(self, html):
         body = _fn_body(html, "showHostControlDetail")
         assert "renderPhaseProgress(getHostControlPhaseProgress(hn))" in body
+
+    def test_extract_phase_not_driven_by_findings(self, html):
+        """Regression: every Host Agent carries auto-attached recon/ATT&CK
+        findings from discovery (_attach_hostcontrol_attack_findings), so
+        gating the Extract phase on ``hn.findings`` lit the EXTRACT pip green
+        on a bare fresh scan with nothing extracted.  Extract must key on
+        concrete captured credentials only (matches the SAP/SCC/BTP bars)."""
+        body = _fn_body(html, "getHostControlPhaseProgress")
+        m = re.search(r"const extracted\s*=(.*?);", body, re.S)
+        assert m, "extracted flag not found in getHostControlPhaseProgress"
+        expr = m.group(1)
+        assert "findings" not in expr, (
+            "Extract phase must not be driven by hn.findings — they are "
+            "auto-attached at discovery and would light EXTRACT on a fresh "
+            "scan before anything is extracted")
+        assert "credentials" in expr, (
+            "Extract phase should gate on concrete captured credentials")
 
 
 class TestSuggestNext:

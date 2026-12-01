@@ -12190,7 +12190,7 @@ function getHostControlPhaseProgress(hn) {
   //   Scan    — Host Agent fingerprinted (reachable / version / source)
   //   Vulns   — version-based CVE bucketing produced any hit
   //   Exploit — OS-exec as sapadm confirmed, or the agent is pwned
-  //   Extract — findings or credentials harvested off the host
+  //   Extract — credentials / secrets harvested off the host
   //   Move    — a co-located SAP system has been compromised via this host
   if (!hn) return [];
   const scanned = !!(hn.reachable || hn.version || hn.fingerprint_source);
@@ -12198,8 +12198,13 @@ function getHostControlPhaseProgress(hn) {
                           || (hn.cves_suspected || []).length
                           || (hn.cve_details || []).length);
   const exploited = !!(hn.os_exec_capable || hn.pwned);
-  const extracted = !!((hn.findings || []).length
-                       || (hn.credentials || []).length);
+  // Extract keys ONLY on concrete captured credentials — NOT on hn.findings.
+  // Every Host Agent carries auto-attached recon/ATT&CK findings from the
+  // moment it is discovered (_attach_hostcontrol_attack_findings), so a
+  // findings-based gate lit the Extract pip green on a bare fresh scan.
+  // This mirrors the SAP / SCC / BTP bars, which all gate Extract on real
+  // extraction artifacts (secstore entries, keystore, cleartext secrets).
+  const extracted = !!((hn.credentials || []).length);
   const colocated = (hn.linked_sids && hn.linked_sids.length)
     ? hn.linked_sids : (hn.managed_sids || []);
   const moved = colocated.some(s => {
