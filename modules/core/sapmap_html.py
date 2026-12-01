@@ -1120,6 +1120,7 @@ body {
       <div class="dd-item" onclick="showCreatedUsers()">&#128203; View Created Users</div>
       <div class="dd-item" onclick="showCreatedDestinations()">&#128203; View Created TCP/IP Destinations</div>
       <div class="dd-item" onclick="clearCreatedDestinations()">&#128465; Clear TCP/IP Destinations List</div>
+      <div class="dd-item" onclick="showLockWhitelistModal()" title="Edit the auto-lock whitelist — hosts matching a pattern are auto-locked on discovery and excluded from scanning (issue #85).  Same action as the empty-canvas right-click menu.">&#128274; Auto-Lock Whitelist&hellip;</div>
       <div class="dd-sep"></div>
       <div class="dd-header">Add / configure</div>
       <div class="dd-item" onclick="showConfigureSncModal()">&#128274; Configure SNC</div>
@@ -12774,7 +12775,7 @@ function showDetails(sid, opts) {
         return `<div class="detail-row"><span class="detail-key"${keyTitle?` title="${keyTitle}"`:''}>${escHtml(keyTxt)}</span><span class="detail-val">${escHtml(i.ip)}${ports ? ' — Ports: '+ports : ''}<span class="detail-del-btn" title="Remove this instance from the map (durable — re-scans won't re-add it)" onclick="removeInstance('${escJsq(n.sid)}','${instKey(i.instance_nr)}')">&#10005;</span></span></div>`;
       }).join('')}
       ${(n.instances || []).length === 0 ? '<div class="detail-row"><span class="detail-val" style="color:#d29922">&#9888; No instances — host-level actions unavailable until a re-scan.</span></div>' : ''}
-      ${(n.suppressed_instance_nrs && n.suppressed_instance_nrs.length) ? `<div class="detail-row"><span class="detail-key">Suppressed</span><span class="detail-val" style="color:#8b949e">${n.suppressed_instance_nrs.map(nr => `${escHtml(nr)} <span class="detail-action-btn" onclick="restoreInstance('${escJsq(n.sid)}','${instKey(nr)}')">restore</span> <span class="detail-action-btn" title="Clear the deletion record so future scans can re-discover this instance from scratch. The cached row is discarded — restore stops working for this NN after a forget." onclick="forgetSuppression('${escJsq(n.sid)}','${instKey(nr)}')">forget</span>`).join(', ')}</span></div>` : ''}
+      ${(n.suppressed_instance_nrs && n.suppressed_instance_nrs.length) ? `<div class="detail-row"><span class="detail-key">Suppressed</span><span class="detail-val" style="color:#8b949e">${n.suppressed_instance_nrs.map(nr => `${escHtml(nr)} <span class="detail-action-btn" title="Re-add this manually-removed instance to the map (undo the ✕). The cached row is kept, so restore stays available until you 'forget' it." onclick="restoreInstance('${escJsq(n.sid)}','${instKey(nr)}')">restore</span> <span class="detail-action-btn" title="Clear the deletion record so future scans can re-discover this instance from scratch. The cached row is discarded — restore stops working for this NN after a forget." onclick="forgetSuppression('${escJsq(n.sid)}','${instKey(nr)}')">forget</span>`).join(', ')}</span></div>` : ''}
     </div>
     <div class="detail-section">
       <h4>Open Ports</h4>
