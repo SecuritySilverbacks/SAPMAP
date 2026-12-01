@@ -46,6 +46,7 @@ No build step, no linting config, no pre-commit hooks.
 - **`sapmap.py`** — CLI parsing, Bottle HTTP server launch, GUI window management
 - **`modules/core/sapmap_state.py`** — Session persistence via `.sapmap` JSON files; RFC cache; loot directory management
 - **`modules/core/sapmap_models.py`** — Core dataclasses (`SAPNode`, `RFCConnection`, `Credentials`, `SAPMAPState`); all support `to_dict()` / `from_dict()` for JSON serialization
+- **`modules/core/sap_port_scheme.py`** — Canonical SAP port-number scheme (the single source of truth for 32NN dispatcher / 33NN gateway / 36NN MS / 3NN13 HANA SystemDB / 5NN13 Java P4 / etc.); `sapmap_config.FAST_SCAN_PORT_PATTERNS` derives from it, and the GUI mirrors it as `SAP_PORT_SCHEME_JS` for per-port tooltips (parity-tested)
 
 ### GUI & Visualization
 

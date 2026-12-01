@@ -12595,7 +12595,7 @@ function showDetails(sid, opts) {
         'reachable_auth':            '#3fb950',
       };
       const postureRow = posture
-        ? '<div class="detail-row"><span class="detail-key" title="Reachability of this target over RFC-over-SNC (SAPMAP issue #167). See the README SNC Posture Classification section for operator action per verdict.">SNC posture</span><span class="detail-val" style="color:' + (POSTURE_COLORS[posture] || '#8b949e') + '">' + escHtml(POSTURE_LABELS[posture] || posture) + '</span></div>'
+        ? '<div class="detail-row"><span class="detail-key" title="Reachability of this target over RFC-over-SNC (SAPMAP issue #167). See the SNC-Posture wiki page for operator action per verdict.">SNC posture</span><span class="detail-val" style="color:' + (POSTURE_COLORS[posture] || '#8b949e') + '">' + escHtml(POSTURE_LABELS[posture] || posture) + '</span></div>'
         : '';
       let title, color, body;
       if (!s.checked) {
