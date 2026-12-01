@@ -1772,6 +1772,10 @@ body {
 <!-- SAP(Host)Control Context Menu (#91) -->
 <div class="ctx-menu" id="hostcontrol-ctx-menu">
   <div class="ctx-item" data-action="hostcontrol_details">&#128269; View Host Agent Details</div>
+  <div class="ctx-sep"></div>
+  <div class="ctx-item" data-action="hostcontrol_blast_forward" title="Blast radius: flood every SAP system this Host Agent reaches. An OS shell as &lt;sid&gt;adm/sapadm (SAPHostControl.CGI) owns the whole host, hence every co-located SAP instance and everything those reach onward (#91). Needs a confirmed OS-exec / pwned Host Agent to show anything.">&#128165; Blast Radius (reachable from here)</div>
+  <div class="ctx-item" data-action="hostcontrol_analyze_chains" title="Run landscape-wide trust-chain analysis. Host Agents that confer OS-exec now participate as chain origins, so a chain can start at this box and pivot into co-located SAP systems.">&#128279; Analyze Trust Chains</div>
+  <div class="ctx-sep"></div>
   <div class="ctx-item" id="hc-ctx-lock" data-action="lock_host" title="LOCK this host: exclude the Host Agent AND every co-located SAP system on this box from all further automated contact, while keeping it visible on the map and in the report.">&#128274; Lock Host (exclude from contact)</div>
   <div class="ctx-item" id="hc-ctx-unlock" data-action="unlock_host" title="UNLOCK this host: re-arm live testing against the Host Agent and co-located systems. Requires a recorded reason.">&#128275; Unlock Host (requires reason)</div>
 </div>
@@ -8740,6 +8744,25 @@ function hideHostControlCtxMenu() {
   if (el) el.classList.remove('visible');
 }
 
+function getHostControlSuggestedActions(hn, host) {
+  // Phase guidance for a Host Agent (#91).  The agent only becomes a
+  // lateral-pivot once it confers OS-exec (sapadm) or is pwned AND has
+  // co-located SAP systems linked; until then there is nothing to recommend
+  // (it is a discovered host service, not yet an attack step).
+  if (!hn) return [];
+  const confers = !!(hn.os_exec_capable || hn.pwned);
+  const colocated = (hn.linked_sids && hn.linked_sids.length)
+    ? hn.linked_sids : (hn.managed_sids || []);
+  const s = [];
+  if (confers && colocated.length) {
+    s.push({icon: '💥', label: 'Blast Radius (what falls)',
+            action: 'hostcontrol_blast_forward'});
+    s.push({icon: '🔗', label: 'Analyze Trust Chains',
+            action: 'hostcontrol_analyze_chains'});
+  }
+  return s.slice(0, 3);
+}
+
 function showHostControlCtxMenu(e, host) {
   e.preventDefault();
   e.stopPropagation();
@@ -8754,6 +8777,25 @@ function showHostControlCtxMenu(e, host) {
   const _unlockItem = document.getElementById('hc-ctx-unlock');
   if (_lockItem) _lockItem.style.display = _hn.locked ? 'none' : '';
   if (_unlockItem) _unlockItem.style.display = _hn.locked ? '' : 'none';
+  // Suggested next actions (Phase-5 workflow guidance), mirroring the SCC
+  // menu: a .ctx-suggested block at the top + highlight the matching items.
+  let oldSugg = menu.querySelector('.ctx-suggested');
+  if (oldSugg) oldSugg.remove();
+  const suggestions = getHostControlSuggestedActions(_hn, host);
+  if (suggestions.length > 0) {
+    const suggDiv = document.createElement('div');
+    suggDiv.className = 'ctx-suggested';
+    suggDiv.innerHTML = '<div class="ctx-suggested-hdr">Suggested Next</div>'
+      + suggestions.map(s =>
+        `<div class="ctx-suggest-item" data-action="${s.action}">${s.icon} ${s.label}</div>`
+      ).join('');
+    menu.insertBefore(suggDiv, menu.firstChild);
+  }
+  menu.querySelectorAll('.ctx-item.ctx-highlighted').forEach(el => el.classList.remove('ctx-highlighted'));
+  const suggActions = new Set(suggestions.map(s => s.action));
+  menu.querySelectorAll('.ctx-item[data-action]').forEach(item => {
+    if (suggActions.has(item.getAttribute('data-action'))) item.classList.add('ctx-highlighted');
+  });
   menu.classList.add('visible');
   const w = menu.offsetWidth || 240;
   const h = menu.offsetHeight || 80;
@@ -8767,7 +8809,7 @@ function showHostControlCtxMenu(e, host) {
   const menu = document.getElementById('hostcontrol-ctx-menu');
   if (!menu) return;
   menu.addEventListener('click', function (e) {
-    const item = e.target.closest('.ctx-item[data-action]');
+    const item = e.target.closest('.ctx-item[data-action], .ctx-suggest-item[data-action]');
     if (!item || item.classList.contains('disabled')) return;
     const action = item.getAttribute('data-action');
     hideHostControlCtxMenu();
@@ -8775,6 +8817,13 @@ function showHostControlCtxMenu(e, host) {
     if (!host) return;
     if (action === 'hostcontrol_details') {
       showHostControlDetail(host);
+    } else if (action === 'hostcontrol_blast_forward') {
+      // Owning the Host Agent (OS-exec as sapadm) owns every co-located SAP
+      // box — flood what falls, anchored on the HOSTCTL:<host> sentinel the
+      // trust graph walks (#91).
+      floodBlastRadius('HOSTCTL:' + host, 'forward');
+    } else if (action === 'hostcontrol_analyze_chains') {
+      analyzeChains();
     } else if (action === 'lock_host') {
       // Issue #85 — host-scoped lock on the Host Agent's box (covers every
       // co-located SAP system too).  Reason optional at lock time.
@@ -8823,6 +8872,7 @@ function showHostControlDetail(host, opts) {
   panel.innerHTML = `
     <span class="close-btn" onclick="_closeDetailPanel()">&times;</span>
     <h3>&#9881; SAP(Host)Control &mdash; ${escHtml(host)}</h3>
+    ${renderPhaseProgress(getHostControlPhaseProgress(hn))}
     <div class="detail-section">
       <div class="detail-row"><span class="detail-key">Host</span><span class="detail-val">${escHtml(hn.host || host)}</span></div>
       <div class="detail-row"><span class="detail-key">SAPHostControl</span><span class="detail-val">${escHtml(ports)}</span></div>
@@ -12130,6 +12180,42 @@ function getBTPPhaseProgress(bn) {
   let activeIdx = flags.findIndex(f => !f);
   if (activeIdx === -1) activeIdx = flags.length;
   const labels = ['Discover', 'Token', 'Enum', 'Extract', 'Move'];
+  return labels.map((label, i) => ({
+    label, done: flags[i], active: i === activeIdx,
+  }));
+}
+
+function getHostControlPhaseProgress(hn) {
+  // 5-phase view aligned with the SAP / SCC / BTP bars (#91):
+  //   Scan    — Host Agent fingerprinted (reachable / version / source)
+  //   Vulns   — version-based CVE bucketing produced any hit
+  //   Exploit — OS-exec as sapadm confirmed, or the agent is pwned
+  //   Extract — credentials / secrets harvested off the host
+  //   Move    — a co-located SAP system has been compromised via this host
+  if (!hn) return [];
+  const scanned = !!(hn.reachable || hn.version || hn.fingerprint_source);
+  const vulnsChecked = !!((hn.cves_confirmed || []).length
+                          || (hn.cves_suspected || []).length
+                          || (hn.cve_details || []).length);
+  const exploited = !!(hn.os_exec_capable || hn.pwned);
+  // Extract keys ONLY on concrete captured credentials — NOT on hn.findings.
+  // Every Host Agent carries auto-attached recon/ATT&CK findings from the
+  // moment it is discovered (_attach_hostcontrol_attack_findings), so a
+  // findings-based gate lit the Extract pip green on a bare fresh scan.
+  // This mirrors the SAP / SCC / BTP bars, which all gate Extract on real
+  // extraction artifacts (secstore entries, keystore, cleartext secrets).
+  const extracted = !!((hn.credentials || []).length);
+  const colocated = (hn.linked_sids && hn.linked_sids.length)
+    ? hn.linked_sids : (hn.managed_sids || []);
+  const moved = colocated.some(s => {
+    const tgt = (mapState.nodes || {})[((s || '') + '').toUpperCase()]
+             || (mapState.nodes || {})[s];
+    return tgt && tgt.pwned;
+  });
+  const flags = [scanned, vulnsChecked, exploited, extracted, moved];
+  let activeIdx = flags.findIndex(f => !f);
+  if (activeIdx === -1) activeIdx = flags.length;
+  const labels = ['Scan', 'Vulns', 'Exploit', 'Extract', 'Move'];
   return labels.map((label, i) => ({
     label, done: flags[i], active: i === activeIdx,
   }));
@@ -21940,6 +22026,19 @@ function _reapplyBlast() {
     const sid = el.getAttribute('data-sid');
     if (sid === _blastState.anchor) {
       _attachBlastOutline(el, '#ffffff', true);   // the anchor, dashed white
+      return;
+    }
+    const meta = nodes[sid];
+    if (meta) _attachBlastOutline(el, _blastRingColor(meta.hop), false);
+  });
+  // Host Agent boxes carry data-hostctl (not data-sid); their trust-graph id
+  // is the "HOSTCTL:<host>" sentinel (#91).  Outline them too so a flood
+  // anchored on a Host Agent shows its own dashed ring, and a Host Agent that
+  // lands in another node's reachable set / exposure cone is lit by hop.
+  document.querySelectorAll('g.node-box[data-hostctl]').forEach(function(el) {
+    const sid = 'HOSTCTL:' + el.getAttribute('data-hostctl');
+    if (sid === _blastState.anchor) {
+      _attachBlastOutline(el, '#ffffff', true);
       return;
     }
     const meta = nodes[sid];
