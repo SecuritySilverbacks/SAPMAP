@@ -1710,6 +1710,36 @@ def unlock_scc_host(host: str, reason: str, by: str = "") -> str:
 
 
 @mcp.tool()
+def lock_hostcontrol_host(host: str, reason: str = "", by: str = "") -> str:
+    """Quarantine a SAP(Host)Control / Host Agent host (#91).
+
+    Host-scoped: every co-located SAP system on the same box is covered
+    too (one host, one lock).  The Host Agent and co-located systems are
+    excluded from all further automated contact while staying visible on
+    the map and in the engagement report.
+
+    Args:
+        host:   Host Agent host (IP or hostname — what the map shows)
+        reason: Free-text reason (recorded)
+        by:     Operator name (optional)
+    """
+    import urllib.parse
+    return json.dumps(_api(
+        "POST", f"/api/hostcontrol/{urllib.parse.quote(host, safe='')}/lock",
+        {"reason": reason, "by": by}))
+
+
+@mcp.tool()
+def unlock_hostcontrol_host(host: str, reason: str, by: str = "") -> str:
+    """Lift the lock on a SAP(Host)Control / Host Agent host.  Non-empty
+    reason required."""
+    import urllib.parse
+    return json.dumps(_api(
+        "POST", f"/api/hostcontrol/{urllib.parse.quote(host, safe='')}/unlock",
+        {"reason": reason, "by": by}))
+
+
+@mcp.tool()
 def lock_btp_subaccount(uuid: str, reason: str = "", by: str = "") -> str:
     """Quarantine a BTP subaccount (UUID-keyed, since a subaccount has no
     host).
