@@ -4316,6 +4316,8 @@ async function pollUpdates() {
         if (oldHc[h] && oldHc[h]._x != null) {
           state.host_control_nodes[h]._x = oldHc[h]._x;
           state.host_control_nodes[h]._y = oldHc[h]._y;
+          // carry the pin flag so a dragged Host Agent is not re-flowed.
+          if (oldHc[h]._userPlaced) state.host_control_nodes[h]._userPlaced = true;
         }
       }
       // Issue #2 (item 3) — detect a growth in the open panel's
@@ -4770,6 +4772,91 @@ function updateMap() {
     // Advance the global cursor past this zone for the next group
     cursorX = Math.max(cursorX, zoneX + BOX_W + ZONE_GAP);
   });
+
+  // ------------------------------------------------------------------
+  // SAP Host Agent placement (#91 follow-up).  None of the layout
+  // functions — Hierarchy (the default view), Circle, Star, Stack,
+  // Fixed-Columns, Rings — position host_control nodes, so left to the
+  // generic zone stacker they were stranded far below the host (and, on
+  // a scan, could land on top of the Cloud Connector when discovery
+  // order placed them before the SAP boxes settled).  Re-flow each one
+  // here on EVERY render so it stays grouped with its host: directly
+  // below the host's Cloud Connector when there is one, otherwise below
+  // the host's rightmost SAP box.  Dragging a Host Agent pins it
+  // (_userPlaced), after which this leaves it where the operator put it.
+  // ------------------------------------------------------------------
+  if (hcKeys.length) {
+    const _hostKeyOf = o => {
+      const cand = [o.ip, o.hostname, o.host]
+        .map(s => (s || '').trim()).filter(Boolean);
+      for (const c of cand) if (IP_RE_LO.test(c)) return c;
+      return (cand[0] || '').toLowerCase();
+    };
+    const sccByHost = {}, sapByHost = {};
+    for (const h in sccNodes) {
+      const sn = sccNodes[h];
+      if (sn._x == null) continue;
+      const k = _hostKeyOf(sn);
+      (sccByHost[k] = sccByHost[k] || []).push(sn);
+    }
+    for (const sid in nodes) {
+      const nn = nodes[sid];
+      if (nn._x == null) continue;
+      const k = _hostKeyOf(nn);
+      (sapByHost[k] = sapByHost[k] || []).push(nn);
+    }
+    // Boxes already on the canvas.  The fixed below-SCC / below-SAP offset
+    // doesn't know how Hierarchy (or another layout) packed its layers, so
+    // after placing a Host Agent we nudge it straight DOWN out of any
+    // collision.  Vertical-only, so it never drifts into a neighbouring
+    // host's column.  Pinned Host Agents stay put — others must dodge them.
+    const _occupied = [];
+    for (const sid in nodes) if (nodes[sid]._x != null) _occupied.push(nodes[sid]);
+    for (const h in sccNodes) if (sccNodes[h]._x != null) _occupied.push(sccNodes[h]);
+    const _btpN = mapState.btp_subaccounts || {};
+    for (const u in _btpN) if (_btpN[u]._x != null) _occupied.push(_btpN[u]);
+    for (const h in hcNodes) {
+      if (hcNodes[h]._userPlaced && hcNodes[h]._x != null) _occupied.push(hcNodes[h]);
+    }
+    const _hits = (x, y) => _occupied.some(o =>
+      Math.abs(o._x - x) < BOX_W && Math.abs(o._y - y) < BOX_H);
+
+    const _placedInHost = {};   // host key -> accessories stacked so far
+    Object.keys(hcNodes).sort().forEach(h => {
+      const hn = hcNodes[h];
+      if (hn._userPlaced) return;              // operator pinned it
+      const k = _hostKeyOf(hn);
+      const idx = _placedInHost[k] || 0;
+      const scc = (sccByHost[k] || [])[0];
+      if (scc) {
+        // Stack below the Cloud Connector (and below any Host Agent
+        // already placed under it this render).
+        hn._x = scc._x;
+        hn._y = scc._y + (idx + 1) * (BOX_H + MARGIN);
+      } else {
+        const sap = sapByHost[k] || [];
+        if (sap.length) {
+          // No Cloud Connector on this host — drop the Host Agent just
+          // below the host's rightmost SAP box.  Vertical only: it never
+          // extends past the zone's right edge, so it can't collide with
+          // the next host's cluster (a horizontal "beside" placement did).
+          const rightX = Math.max.apply(null, sap.map(s => s._x));
+          const maxY = Math.max.apply(null, sap.map(s => s._y));
+          hn._x = rightX;
+          hn._y = maxY + (idx + 1) * (BOX_H + MARGIN);
+        } else if (hn._x == null) {
+          hn._x = MARGIN;
+          hn._y = MARGIN + TOP_TIER_H;
+        }
+      }
+      if (hn._x != null) {
+        let _g = 0;
+        while (_hits(hn._x, hn._y) && _g++ < 24) hn._y += BOX_H + MARGIN;
+        _occupied.push(hn);   // later Host Agents avoid this one too
+      }
+      _placedInHost[k] = idx + 1;
+    });
+  }
 
   // BTP cloud tier: place subaccount nodes in a horizontal strip at
   // the top of the canvas.  Manually-positioned nodes are left alone.
@@ -7335,6 +7422,13 @@ function showCtxMenu(e, sid) {
   const isJavaStack = sysType.indexOf('JAVA') !== -1;
   const isAbapStack = sysType.indexOf('ABAP') !== -1;
   const isSaprouter = sysType.indexOf('SAPROUTER') !== -1;
+  // A pure HANA database node (system_type === 'HANA') is NOT a
+  // NetWeaver application server: it has no ABAP/Java stack, no SAP
+  // gateway, no message server, no ICM, no transport system and no
+  // RFC surface.  The whole ABAP/Java/GW/MS/transport/SSO exploitation
+  // catalogue is therefore irrelevant on it; a dedicated hide-list
+  // below keeps its context menu focused on DB/host-level actions.
+  const isHanaDb = sysType === 'HANA';
   // Strict "dedicated Web Dispatcher" check.  We can't use
   // n.is_web_dispatcher here — that flag goes True for ANY node
   // whose ICM port fingerprints as a WD, including Java NW
@@ -8138,6 +8232,53 @@ function showCtxMenu(e, sid) {
     // PSE isn't in the wallet; the ctx-menu item is noise otherwise.
     'use_pse_as_snc':     !hasLootedPseInWallet,
   };
+
+  // HANA database node: hide the entire NetWeaver-application attack
+  // surface that can never apply to a pure DB host.  These are either
+  // intrinsically ABAP/Java/Gateway/Message-Server/ICM/SAProuter/
+  // Web-Dispatcher/RFC/transport/SSO/evasion concepts, or they target a
+  // different co-located entity (the Cloud Connector, which carries its
+  // own menu), or their enable rule can never fire on a HANA node — so
+  // they would only ever show as permanently-greyed noise.  Generic
+  // node/map actions and host-OS actions that CAN run on the Linux DB
+  // host (OS terminal, file browser, reverse shell, Linux LPE,
+  // co-location discovery) are deliberately left visible.
+  if (isHanaDb) {
+    const HANA_IRRELEVANT_ACTIONS = [
+      // discovery / scanning probes for surfaces a DB host doesn't have
+      'check_ms', 'check_ms_info_leak',
+      'check_cve_22536', 'check_snc', 'router_scan', 'tms_discover',
+      // gateway / message-server / ABAP / Java user-creation + exploits
+      'set_gw_source_ip', 'create_user_gw', 'create_user_java',
+      'create_user_dpmon_sapstar', 'betrusted',
+      // transport system (ABAP-only construct)
+      'import_transport', 'tms_propagate',
+      // SSO / trust forgery (pivots through SAPSYS.pse — ABAP only)
+      'discover_strustsso2', 'forge_and_fanout', 'propagate',
+      'verify_pp_impersonation',
+      // ABAP/Java data extraction via RFC / OS (HANA data is read by SQL)
+      'download_hashes', 'download_table', 'impact_view',
+      // Tier-3 evasion hooks into disp+work (ABAP kernel)
+      'tier3_sal_death_star_launch', 'tier3_sal_death_star_stop',
+      // Cloud-Connector-via-SAP + SCC harvest: target the SCC entity,
+      // which carries its own context menu; never applicable from a DB.
+      'scc_via_sap_set_credentials', 'scc_via_sap_probe_creds',
+      'scc_via_sap_pull_mappings', 'scc_via_sap_probe_mappings',
+      'scc_via_sap_extract_keystore', 'scc_via_sap_download_hashes',
+      'harvest_scc', 'harvest_scc_hashes_via_lpe', 'harvest_scc_mappings',
+      'harvest_scc_ssfs',
+      // SSH-key harvest: its enable rule needs a GW/CVE/created-user
+      // primitive a HANA node can never obtain, so it is dead here.
+      'ssh_harvest', 'ssh_harvest_root', 'ssh_test_keys',
+    ];
+    for (const a of HANA_IRRELEVANT_ACTIONS) hidden[a] = true;
+    // Gateway recon (Check GW / unauth RFC_SYSTEM_INFO) stays available
+    // IF a 33xx gateway port was actually detected on this host — an
+    // unusual HANA + standalone-gwrd co-location where the gateway is a
+    // real, stack-agnostic target.  Otherwise it is just greyed noise, so
+    // hide it too.
+    if (!hasGwPort) { hidden['check_gw'] = true; hidden['rfc_system_info'] = true; }
+  }
 
   // Apply visibility + enable/disable state to each menu item
   menu.querySelectorAll('.ctx-item[data-action]').forEach(item => {
@@ -22134,6 +22275,9 @@ function resetLayout() {
   Object.values(mapState.nodes || {}).forEach(n => { n._x = null; n._y = null; });
   Object.values(mapState.scc_nodes || {}).forEach(sn => { sn._x = null; sn._y = null; });
   Object.values(mapState.btp_subaccounts || {}).forEach(bn => { bn._x = null; bn._y = null; });
+  // Host Agents re-flow beside their host every render; drop any drag pin
+  // so a reset returns them to the auto position too.
+  Object.values(mapState.host_control_nodes || {}).forEach(hn => { hn._x = null; hn._y = null; hn._userPlaced = false; });
   // Lay out into an actual GRID (what the menu label promises) rather
   // than leaving it to updateMap()'s IP-zone stacking, which collapses
   // to a single tall column when systems share a host — that produced
@@ -23388,7 +23532,12 @@ document.addEventListener('mousemove', e => {
     pt.x = e.clientX; pt.y = e.clientY;
     const svgPt = pt.matrixTransform(svg.getScreenCTM().inverse());
     const dt = _getDragTarget(dragNode);
-    if (dt) { dt._x = svgPt.x - dragOffset.x; dt._y = svgPt.y - dragOffset.y; }
+    if (dt) {
+      dt._x = svgPt.x - dragOffset.x; dt._y = svgPt.y - dragOffset.y;
+      // Pin a Host Agent the instant it is dragged so the per-render
+      // re-flow stops moving it out from under the cursor.
+      if (dragMoved && dragNode.startsWith('hostctl:')) dt._userPlaced = true;
+    }
     updateMap();
   } else if (isPanning) {
     viewBoxUserControlled = true;
