@@ -240,6 +240,88 @@ def test_scan_all_vulns_confirm_dialog_mentions_icmad():
 
 
 # ===========================================================================
+# Regression: CVE-2025-42884 is part of "Scan for All Vulnerabilities"
+# ===========================================================================
+#
+# Operator-reported (same shape as the ICMAD gap above): right-clicking
+# empty canvas → "Scan for All Vulnerabilities" offered no CVE-2025-42884
+# (EP PCM JNDI injection) entry.  The backend already dispatched it, but
+# the GUI modal omitted the checkbox, so runSelectedVulns POSTed a checks
+# dict WITHOUT cve_42884 and `selected.get("cve_42884")` was falsy — the
+# check never ran and never showed up in the summary tally.
+
+
+def test_scan_all_vulns_includes_cve_42884_check():
+    """The check_all_vulns backend must dispatch
+    sapmap_scanner.check_cve_2025_42884 for Java / double-stack nodes,
+    gated on the ``cve_42884`` selection key — the same Java-only
+    gating the CVE-2025-31324 step uses."""
+    src = _gui_src()
+    import re
+    m = re.search(
+        r"def actions_check_all_vulns\(\).*?\n        _bg\(",
+        src, re.DOTALL)
+    assert m, "actions_check_all_vulns endpoint not found"
+    body = m.group(0)
+    assert "check_cve_2025_42884" in body, (
+        "Scan for All Vulnerabilities must invoke "
+        "check_cve_2025_42884 (EP PCM JNDI injection)")
+    assert 'selected.get("cve_42884")' in body and "is_java" in body, (
+        "CVE-2025-42884 step must be gated on the cve_42884 selection "
+        "and Java eligibility")
+
+
+def test_scan_all_vulns_summary_collects_cve_42884_hits():
+    """The post-sweep summary must collect cve_2025_42884_vulnerable
+    as 'CVE-2025-42884' so the operator sees EP PCM JNDI hits in the
+    final tally, not just in per-node logs (mirrors the ICMAD tally
+    guarantee above)."""
+    src = _gui_src()
+    import re
+    m = re.search(
+        r"vulns = \[\].*?Vuln sweep complete",
+        src, re.DOTALL)
+    assert m, "vuln-summary block not found"
+    body = m.group(0)
+    assert "cve_2025_42884_vulnerable" in body, (
+        "summary block must check cve_2025_42884_vulnerable to "
+        "report CVE-2025-42884 hits in the final tally")
+    assert '"CVE-2025-42884"' in body or "'CVE-2025-42884'" in body, (
+        "summary block must label the hit as 'CVE-2025-42884'")
+
+
+def test_scan_all_vulns_modal_and_js_wire_cve_42884():
+    """The empty-canvas 'Scan for All Vulnerabilities' modal must
+    surface a CVE-2025-42884 checkbox, and both JS helpers
+    (selectAllVulns / runSelectedVulns) must drive + POST it.  Without
+    the checkbox the GUI silently omits cve_42884 from the checks dict
+    it POSTs, so the backend never runs the check (operator-reported)."""
+    import sapmap_html
+    html = sapmap_html.get_html()
+    import re
+    # (a) checkbox visible inside the modal block
+    m = re.search(
+        r'id="vulns-select-modal".*?</div>\s*</div>\s*</div>',
+        html, re.DOTALL)
+    assert m, "vulns-select-modal not found in HTML"
+    dialog = m.group(0)
+    assert 'id="vsel-cve-42884"' in dialog and "42884" in dialog, (
+        "vulns-select-modal must list a CVE-2025-42884 checkbox "
+        "(id=vsel-cve-42884) so the operator can see/toggle it")
+    # (b) runSelectedVulns posts cve_42884, read from the checkbox id
+    assert "cve_42884:" in html and "_q('vsel-cve-42884')" in html, (
+        "runSelectedVulns must POST a cve_42884 key read from "
+        "vsel-cve-42884 — else the checks dict omits it and the "
+        "backend's selected.get('cve_42884') is falsy")
+    # (c) selectAllVulns Select-all / Deselect-all toggles it too
+    i = html.find("function selectAllVulns(on)")
+    assert i != -1, "selectAllVulns function not found"
+    assert "vsel-cve-42884" in html[i:i + 400], (
+        "selectAllVulns must include vsel-cve-42884 so Select all / "
+        "Deselect all also toggle the CVE-2025-42884 checkbox")
+
+
+# ===========================================================================
 # Regression: 10KBlaze gating reads port list, NOT just ms_port
 # ===========================================================================
 

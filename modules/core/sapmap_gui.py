@@ -22257,6 +22257,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 if n.ms_vulnerable: hits.append("10KBlaze")
                 if getattr(n, "cve_2025_31324_vulnerable", False):
                     hits.append("CVE-2025-31324")
+                if getattr(n, "cve_2025_42884_vulnerable", False):
+                    hits.append("CVE-2025-42884")
                 if getattr(n, "cve_2020_6287_vulnerable", False):
                     hits.append("RECON")
                 if getattr(n, "cve_2022_22536_vulnerable", False):

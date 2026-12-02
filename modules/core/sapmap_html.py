@@ -2533,6 +2533,7 @@ body {
       <label class="autopwn-cb"><input type="checkbox" id="vsel-gw" checked> RFC Gateway Vulnerability (every SAP)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-ms" checked> MS Betrusted / CVE-2020-6207 (every SAP)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-31324" checked> CVE-2025-31324 — VisualComposer JSP unauth (Java only)</label>
+      <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-42884" checked> CVE-2025-42884 — Enterprise Portal PCM JNDI inj. (Java only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-6287" checked> CVE-2020-6287 — RECON (Java only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-22536" checked> CVE-2022-22536 — ICMAD smuggle (ABAP / Java / WD)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-58240" checked> CVE-2026-58240 — MS ASCS_GW rogue registration (ABAP only)</label>
@@ -20345,7 +20346,7 @@ function scanAllVulns() {
   document.getElementById('vulns-select-modal').classList.add('visible');
 }
 function selectAllVulns(on) {
-  ['vsel-gw', 'vsel-ms', 'vsel-cve-31324', 'vsel-cve-6287',
+  ['vsel-gw', 'vsel-ms', 'vsel-cve-31324', 'vsel-cve-42884', 'vsel-cve-6287',
    'vsel-cve-22536', 'vsel-cve-58240', 'vsel-router-info',
    'vsel-ms-info',
    'vsel-default-creds']
@@ -20357,6 +20358,7 @@ async function runSelectedVulns() {
     gw:            _q('vsel-gw'),
     ms:            _q('vsel-ms'),
     cve_31324:     _q('vsel-cve-31324'),
+    cve_42884:     _q('vsel-cve-42884'),
     cve_6287:      _q('vsel-cve-6287'),
     cve_22536:     _q('vsel-cve-22536'),
     cve_58240:     _q('vsel-cve-58240'),
