@@ -7341,6 +7341,7 @@ function showCtxMenu(e, sid) {
   hideBTPCtxMenu();
   hideTMSCtxMenu();
   hideDBCONCtxMenu();
+  hideHostControlCtxMenu();
   selectedNodeSid = sid;
   const n = (mapState.nodes || {})[sid];
   const menu = document.getElementById('ctx-menu');
@@ -8715,6 +8716,7 @@ function showSCCCtxMenu(e, host) {
   hideBTPCtxMenu();
   hideTMSCtxMenu();
   hideDBCONCtxMenu();
+  hideHostControlCtxMenu();
   selectedSccHost = host;
   const menu = document.getElementById('scc-ctx-menu');
 
@@ -9036,6 +9038,7 @@ function showBTPCtxMenu(e, uuid) {
   hideMapCtxMenu();
   hideTMSCtxMenu();
   hideDBCONCtxMenu();
+  hideHostControlCtxMenu();
   selectedBtpUuid = uuid;
   const menu = document.getElementById('btp-ctx-menu');
   // Disable copy items when the underlying field is empty so the
@@ -13597,6 +13600,7 @@ function showTMSCtxMenu(e, srcSid, target, domain) {
   // gets clobbered by our innerHTML assign below and the next
   // showCtxMenu() call on the parent node has nothing to restyle.
   hideCtxMenu(); hideSCCCtxMenu(); hideBTPCtxMenu(); hideDBCONCtxMenu();
+  hideHostControlCtxMenu();
   const menu = document.getElementById('tms-ctx-menu');
   if (!menu) return;
   const testLbl = dest.tested
@@ -14172,6 +14176,7 @@ function showDBCONCtxMenu(e, srcSid, conName) {
   // gets clobbered by our innerHTML assign below and the next
   // showCtxMenu() call on the parent node has nothing to restyle.
   hideCtxMenu(); hideSCCCtxMenu(); hideBTPCtxMenu(); hideTMSCtxMenu();
+  hideHostControlCtxMenu();
   const menu = document.getElementById('dbcon-ctx-menu');
   if (!menu) return;
   const testLbl = edge.tested
