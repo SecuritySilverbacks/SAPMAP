@@ -8232,6 +8232,16 @@ function showCtxMenu(e, sid) {
     'impact_assess':              !isAbapStack,
     'lpe':                        !isAbapStack,
     'impact_assess_java':         !isJavaStack,
+    // TMS Propagate — transports are an ABAP-stack construct; a pure-Java
+    // target has no TMS buffer to forward from.  The 'enabled' gate at
+    // the top of this function already restricts tms_propagate to
+    // isAbapStack with GW/creds + at least one tms_destination, so on
+    // Java nodes the item has always rendered disabled with the
+    // "runs from an ABAP source" tooltip.  Hide it outright on
+    // non-ABAP stacks so the menu doesn't carry an option that can
+    // never fire — matches how 'impact_assess' / 'lpe' are hidden
+    // above (both ABAP-only).
+    'tms_propagate':              !isAbapStack,
     'check_linux_lpe':   isWindows,
     'exploit_linux_lpe': isWindows,
     'check_windows_lpe':   !isWindows,
