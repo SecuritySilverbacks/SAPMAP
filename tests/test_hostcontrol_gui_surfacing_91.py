@@ -128,5 +128,41 @@ class TestBlastOverlay:
         assert "'HOSTCTL:' + el.getAttribute('data-hostctl')" in body
 
 
+class TestCtxMenuMutualExclusion:
+    """Opening any other context menu must dismiss the Host Agent menu.
+
+    Regression (cyberschubid00, #91): every show*CtxMenu handler calls
+    e.stopPropagation(), so the document-level 'contextmenu' listener that
+    hides all menus never fires when a node box is right-clicked.  Each
+    handler must therefore dismiss hostcontrol-ctx-menu itself — otherwise
+    right-clicking a sibling SAP system on the same host left the Host Agent
+    menu standing.  (showHostControlCtxMenu / showMapCtxMenu already did.)
+    """
+
+    _PEER_HANDLERS = (
+        "showCtxMenu",
+        "showSCCCtxMenu",
+        "showBTPCtxMenu",
+        "showTMSCtxMenu",
+        "showDBCONCtxMenu",
+    )
+
+    @pytest.mark.parametrize("fn", _PEER_HANDLERS)
+    def test_peer_handler_dismisses_hostcontrol_menu(self, html, fn):
+        body = _fn_body(html, fn)
+        assert "hideHostControlCtxMenu()" in body, (
+            "%s must call hideHostControlCtxMenu() so opening it dismisses a "
+            "standing Host Agent context menu (#91)" % fn)
+
+    def test_hostcontrol_handler_dismisses_peers(self, html):
+        # The reverse direction already worked; pin it so a refactor can't
+        # silently regress the mutual-exclusivity contract.
+        body = _fn_body(html, "showHostControlCtxMenu")
+        for peer in ("hideCtxMenu()", "hideSCCCtxMenu()", "hideBTPCtxMenu()",
+                     "hideTMSCtxMenu()", "hideDBCONCtxMenu()"):
+            assert peer in body, (
+                "showHostControlCtxMenu must dismiss %s" % peer)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
