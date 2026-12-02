@@ -7693,13 +7693,13 @@ function showCtxMenu(e, sid) {
         && !!(n && n.death_star_hook_pid > 0),
     'retrieve_rfcs':    hasUsableAbapAccess,        // ABAP-only RFC + BAPI
     'test_rfcs':        hasUsableAbapAccess && hasRFCs,
-    'read_java_destinations': isJavaStack && (hasCve31324 || hasGwVuln || hasJavaDeploy),
+    'read_java_destinations': isJavaStack && (hasCve31324 || hasCve42884 || hasGwVuln || hasJavaDeploy),
     // ABAP path uses RFC BAPIs (SAP_ALL user or gateway); Java path
     // needs a JSP-deploy primitive. A RECON UME user alone with no
     // reachable CTC/telnet cannot extract hashes/tables, so gate the
     // Java branch on hasJavaDeploy rather than hasJavaAdmin.
     'download_hashes':    hasUsableAbapAccess ||
-                          (isJavaStack && (hasCve31324 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec)),
+                          (isJavaStack && (hasCve31324 || hasCve42884 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec)),
     'download_secstore':  hasUsableAbapAccess,        // RSECTAB is ABAP
     // Read TMS domain — same auth requirement as SecStore (ABAP
     // access needed for TMSCSYS + TMSMCONF).  Extra gate: at least
@@ -7712,10 +7712,10 @@ function showCtxMenu(e, sid) {
     // + the encrypted contents).  Any OS-exec path lets us do that
     // — including the SAPControl OSExecute channel unlocked by a
     // verified Type-G destination on this target.
-    'download_java_secstore': isJavaStack && (hasCve31324 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec),
+    'download_java_secstore': isJavaStack && (hasCve31324 || hasCve42884 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec),
     'view_java_secstore':     n && n.java_secstore_checked,
     'download_table':     hasUsableAbapAccess ||
-                          (isJavaStack && (hasCve31324 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec)),
+                          (isJavaStack && (hasCve31324 || hasCve42884 || hasGwVuln || hasJavaDeploy || hasSapControlOsExec)),
     // ABAP-only AND needs a real credential (verified RFC login or
     // a SAPMAP-created user).  node.pwned alone isn't enough — the
     // BAPI / RFC_READ_TABLE calls behind the impact scenarios fail
@@ -7724,7 +7724,7 @@ function showCtxMenu(e, sid) {
         (n && (n.credentials || []).some(c => c && c.verified))
         || hasCreatedUsers),
     'impact_view':        (n.impact_results||[]).length > 0,
-    'impact_assess_java': isJavaStack && (hasCve31324 || hasGwVuln || hasJavaDeploy),
+    'impact_assess_java': isJavaStack && (hasCve31324 || hasCve42884 || hasGwVuln || hasJavaDeploy),
     // Three OS-exec paths:
     //   - GW SAPXPG: works on ANY SAP gateway (ABAP or Java), regardless
     //     of stack — SAPMAP's own probe confirms by running `whoami` as
@@ -8001,12 +8001,12 @@ function showCtxMenu(e, sid) {
         : 'Needs a verified RFC credential or a SAPMAP-created user.'),
     'read_java_destinations': (javaDeployBlocked
         ? 'RECON admin user exists but no JSP-deploy primitive is reachable (CTC ConfigServlet removed, admin telnet firewalled). System is hardened — data extraction not available from here.'
-        : 'Requires Java/dual-stack + CVE-2025-31324, GW SAPXPG, or a Java admin user with a reachable CTC / telnet endpoint'),
+        : 'Requires Java/dual-stack + CVE-2025-31324, CVE-2025-42884, GW SAPXPG, or a Java admin user with a reachable CTC / telnet endpoint'),
     'download_hashes':    (isJavaStack && !isAbapStack && javaDeployBlocked
         ? 'RECON admin user exists but no JSP-deploy primitive is reachable (CTC ConfigServlet removed, admin telnet firewalled). Hashes cannot be extracted from a Java-only hardened target.'
         : (isAbapStack
             ? 'Needs a verified RFC credential or a SAPMAP-created user — USR02 read needs an actual ABAP logon.'
-            : 'Java stack: requires CVE-2025-31324, GW SAPXPG, or a Java admin user with a reachable CTC / telnet endpoint.')),
+            : 'Java stack: requires CVE-2025-31324, CVE-2025-42884, GW SAPXPG, or a Java admin user with a reachable CTC / telnet endpoint.')),
     'download_secstore':  'Needs a verified RFC credential or a SAPMAP-created user — the RSECTAB read needs an actual ABAP logon.',
     'download_java_secstore': (javaDeployBlocked
         ? 'RECON admin user exists but no JSP-deploy primitive is reachable (CTC ConfigServlet removed, admin telnet firewalled). System is hardened — data extraction not available from here.'
