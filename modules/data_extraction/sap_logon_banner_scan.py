@@ -61,10 +61,11 @@ Design notes
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
+import itertools
 import json
 import os
+import random
 import time
 import types
 from datetime import datetime, timezone
@@ -113,22 +114,28 @@ _FINDINGS_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "INFO")
 # Public helpers
 # ---------------------------------------------------------------------------
 
+# Strictly-incrementing, process-local sequence that supplies run-id tails.
+# Seeded at a random 24-bit offset so two *processes* minting in the same
+# wall-second don't share a tail range; within a process ``next()`` advances
+# monotonically, which is the property make_run_id relies on for uniqueness.
+_RUN_ID_SEQ = itertools.count(random.randrange(0x1000000))
+
 
 def make_run_id(ts: Optional[str] = None) -> str:
     """Build a per-call correlation id.
 
     Shape ``logon_<YYYYMMDDTHHMMSSZ>_<6-hex>`` — mirrors the pwspray
     ``_make_run_id`` idiom so loot browsing feels consistent.  The
-    6-hex tail is a sha256 slice of ``ts:pid:monotonic_ns``; the
-    monotonic-nanosecond byte is what makes a rescan clicked twice
-    inside the same wall-second still mint distinct ids (pwspray
-    doesn't need this because its sweep mints one id up front, but
-    the GUI per-node scanner can genuinely fire twice in <1s).
+    6-hex tail is drawn from a strictly-incrementing process-local
+    counter (``_RUN_ID_SEQ``), *not* a clock read: a rescan clicked
+    twice inside the same wall-second — even two calls that observe
+    the same ``monotonic_ns()`` under load — still mint distinct ids,
+    because ``next()`` advances regardless of clock resolution.  200
+    consecutive calls therefore yield 200 distinct tails with
+    certainty, not merely with high probability.
     """
     base_ts = ts or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    tail = hashlib.sha256(
-        f"{base_ts}:{os.getpid()}:{time.monotonic_ns()}"
-        .encode("utf-8")).hexdigest()[:6]
+    tail = format(next(_RUN_ID_SEQ) & 0xFFFFFF, "06x")
     return f"logon_{base_ts}_{tail}"
 
 

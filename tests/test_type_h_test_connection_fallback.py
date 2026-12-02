@@ -103,14 +103,23 @@ def test_url_joins_prefix_with_trailing_slash_and_path_with_leading():
 # B) SSLError message clarity
 # ---------------------------------------------------------------------------
 
-def test_http_dest_ping_ssl_error_includes_real_reason():
+def test_http_dest_ping_ssl_error_includes_real_reason(monkeypatch):
     """The pre-fix ping_message was just 'HTTP faulted: SSLError' —
     useless when trying to diagnose whether port 8410 is really
     HTTPS or whether SNI failed or TLS version mismatch or …
 
-    Simulate a failing TLS handshake via a monkeypatched ssl context;
-    the returned ping_message must contain the actual exception str,
-    not just the type name."""
+    We drive the exact production code path deterministically: a TCP
+    connect that "opens", then a TLS ``wrap_socket`` that raises the
+    very ``SSLError`` OpenSSL produces for a non-TLS byte stream on a
+    TLS wrap (WRONG_VERSION_NUMBER).  The returned ping_message must
+    carry that real exception text, not just the type name.
+
+    Fully mocked (no real socket, listener thread, port, or handshake
+    timeout) so the assertion can't flake under full-suite load — the
+    earlier listener+thread version raced on which connection the
+    single accept() picked up and on the TLS handshake's wall-clock
+    budget.
+    """
     import socket
     import ssl
     from modules.discovery import sapmap_rfc
@@ -119,32 +128,50 @@ def test_http_dest_ping_ssl_error_includes_real_reason():
         def __init__(self, url):
             self.http_url = url
 
-    # Bind a local listener that accepts but does NOT speak TLS,
-    # so wrap_socket triggers a real SSLError.
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    port = srv.getsockname()[1]
+    # The SAPControl identity probe opens its own sockets to the host
+    # before the URL's TCP connect; neutralise it so the only network
+    # seam left is the one we're asserting on.
+    monkeypatch.setattr(sapmap_rfc, "_run_sapcontrol_identity_probe",
+                        lambda *a, **kw: None)
 
-    import threading
-    def _accept_and_hang():
-        try:
-            c, _ = srv.accept()
-            # Send back a garbage response so TLS handshake sees a
-            # non-TLS byte stream.
-            c.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
-            c.close()
-        except Exception:
+    # TCP connect "succeeds" — the target is up at the socket layer.
+    class _FakeSocket:
+        def __init__(self, *a, **kw):
             pass
-    t = threading.Thread(target=_accept_and_hang, daemon=True)
-    t.start()
 
-    try:
-        r = sapmap_rfc.http_dest_ping(
-            _FakeConn(f"https://127.0.0.1:{port}/"),
-            timeout=3.0)
-    finally:
-        srv.close()
+        def settimeout(self, _t):
+            pass
+
+        def connect(self, _addr):
+            pass
+
+        def sendall(self, _b):  # pragma: no cover - never reached
+            pass
+
+        def recv(self, _n):  # pragma: no cover - never reached
+            return b""
+
+        def close(self):
+            pass
+
+    # The real exception string OpenSSL emits when a plain-HTTP port is
+    # spoken to over TLS.  Single-arg SSLError → str(e) is exactly this.
+    _SSL_REASON = ("[SSL: WRONG_VERSION_NUMBER] wrong version number "
+                   "(_ssl.c:1082)")
+
+    class _FakeCtx:
+        check_hostname = True
+        verify_mode = None
+        minimum_version = None
+
+        def wrap_socket(self, _sock, server_hostname=None):
+            raise ssl.SSLError(_SSL_REASON)
+
+    monkeypatch.setattr(socket, "socket", lambda *a, **kw: _FakeSocket())
+    monkeypatch.setattr(ssl, "SSLContext", lambda *a, **kw: _FakeCtx())
+
+    r = sapmap_rfc.http_dest_ping(
+        _FakeConn("https://127.0.0.1:8443/"), timeout=3.0)
 
     assert r["ping_ok"] is True, (
         "TCP handshake completed → ping_ok stays True even on TLS "
@@ -153,9 +180,9 @@ def test_http_dest_ping_ssl_error_includes_real_reason():
     msg = r["ping_message"]
     # The type name still appears (existing behaviour):
     assert "SSLError" in msg or "SSL" in msg
-    # And now the real reason too — some flavour of "wrong version"
-    # or "unknown protocol" or "record layer" appears in Python's
-    # SSLError repr for non-TLS bytes on a TLS wrap.
+    # And now the real reason too — the WRONG_VERSION_NUMBER detail
+    # that names port-was-HTTP-not-HTTPS as the cause.
+    assert "WRONG_VERSION_NUMBER" in msg
     tail = msg.split("HTTP faulted:", 1)[-1]
     assert ":" in tail and len(tail) > 20, (
         f"ping_message must carry the real SSL exception text after "
