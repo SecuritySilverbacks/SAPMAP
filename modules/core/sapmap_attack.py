@@ -280,6 +280,9 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # backward-compat with existing .sapmap state files + findings exports.
     "exploit.10kblaze":          ["T1190", "T1059"],
     "exploit.cve_2025_31324":    ["T1190", "T1505.003"],
+    # CVE-2025-42884 — EP PCM admin WS unauth JNDI injection → deserialization RCE
+    # (T1190 exploit-public-facing + T1059 command execution via the SAP-SDO gadget).
+    "exploit.cve_2025_42884":    ["T1190", "T1059"],
     "exploit.cve_2020_6287":     ["T1190", "T1136.001"],
     "exploit.cve_2022_22536":    ["T1190", "T1574"],
     "exploit.ms_betrusted":      ["T1190", "T1078"],

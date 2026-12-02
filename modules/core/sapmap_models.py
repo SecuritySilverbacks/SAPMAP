@@ -840,6 +840,13 @@ class SAPNode:
     cve_2025_31324_https: bool = False  # True if probed via HTTPS
     cve_2025_31324_evidence: str = ""   # short reason string
     cve_2025_31324_shells: list = field(default_factory=list)  # [{url, name, dropped_at}]
+    # CVE-2025-42884 — Java EP PCM admin WS unauth JNDI injection -> RCE
+    cve_2025_42884_checked: bool = False
+    cve_2025_42884_vulnerable: bool = False   # JNDI_INJECTION_LIVE (env consumed, unpatched)
+    cve_2025_42884_port: int = 0              # HTTP port the PCM admin WS answered on
+    cve_2025_42884_verdict: str = ""          # Posture verdict (JNDI_INJECTION_LIVE / PRESENT_BUT_ENV_IGNORED / …)
+    cve_2025_42884_operations: list = field(default_factory=list)  # WS ops exposed (lookup/search/list)
+    cve_2025_42884_evidence: str = ""         # short reason string
     # CVE-2020-6287 (RECON) — LM Configuration Wizard unauth user creation
     cve_2020_6287_checked: bool = False
     cve_2020_6287_vulnerable: bool = False
@@ -1572,6 +1579,12 @@ class SAPNode:
             "cve_2025_31324_https": self.cve_2025_31324_https,
             "cve_2025_31324_evidence": self.cve_2025_31324_evidence,
             "cve_2025_31324_shells": self.cve_2025_31324_shells,
+            "cve_2025_42884_checked": self.cve_2025_42884_checked,
+            "cve_2025_42884_vulnerable": self.cve_2025_42884_vulnerable,
+            "cve_2025_42884_port": self.cve_2025_42884_port,
+            "cve_2025_42884_verdict": self.cve_2025_42884_verdict,
+            "cve_2025_42884_operations": self.cve_2025_42884_operations,
+            "cve_2025_42884_evidence": self.cve_2025_42884_evidence,
             "cve_2020_6287_checked": self.cve_2020_6287_checked,
             "cve_2020_6287_vulnerable": self.cve_2020_6287_vulnerable,
             "cve_2020_6287_port": self.cve_2020_6287_port,
@@ -1726,6 +1739,12 @@ class SAPNode:
             cve_2025_31324_https=d.get("cve_2025_31324_https", False),
             cve_2025_31324_evidence=d.get("cve_2025_31324_evidence", ""),
             cve_2025_31324_shells=d.get("cve_2025_31324_shells", []),
+            cve_2025_42884_checked=d.get("cve_2025_42884_checked", False),
+            cve_2025_42884_vulnerable=d.get("cve_2025_42884_vulnerable", False),
+            cve_2025_42884_port=d.get("cve_2025_42884_port", 0),
+            cve_2025_42884_verdict=d.get("cve_2025_42884_verdict", ""),
+            cve_2025_42884_operations=d.get("cve_2025_42884_operations", []),
+            cve_2025_42884_evidence=d.get("cve_2025_42884_evidence", ""),
             cve_2020_6287_checked=d.get("cve_2020_6287_checked", False),
             cve_2020_6287_vulnerable=d.get("cve_2020_6287_vulnerable", False),
             cve_2020_6287_port=d.get("cve_2020_6287_port", 0),

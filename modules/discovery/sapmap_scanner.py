@@ -2924,6 +2924,126 @@ def check_cve_2025_31324(node: SAPNode, timeout: float = 10.0) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# CVE-2025-42884 — EP PCM admin WS unauth JNDI injection → deserialization RCE
+# ---------------------------------------------------------------------------
+
+def check_cve_2025_42884(node: SAPNode, timeout: float = 20.0) -> bool:
+    """Probe Java HTTP ports for CVE-2025-42884 (EP PCM admin WS JNDI injection).
+
+    Non-destructive: runs the module's WSDL + JNDI timing-oracle detector, which
+    sends only benign SOAP calls and loopback latency probes (no serialized
+    object).  Java / double-stack only — returns False immediately for pure-ABAP
+    systems where the Enterprise Portal is not hosted.
+
+    Updates:
+      node.cve_2025_42884_checked     — set True after any probe attempt
+      node.cve_2025_42884_vulnerable  — True on JNDI_INJECTION_LIVE (env consumed)
+      node.cve_2025_42884_port        — HTTP port the PCM admin WS answered on
+      node.cve_2025_42884_verdict     — Posture verdict
+      node.cve_2025_42884_operations  — WS ops exposed (lookup/search/list)
+      node.cve_2025_42884_evidence    — short reason string
+
+    Returns True iff the injection is live (unpatched).
+    """
+    try:
+        from sap_cve_2025_42884 import detect_42884 as _probe
+    except ImportError:
+        logger.warning("sap_cve_2025_42884 not available — skipping")
+        return False
+
+    sys_type = (node.system_type or "").upper()
+    if not sys_type:
+        logger.debug(f"{node.sid}: system_type unknown, skipping CVE-2025-42884 probe")
+        return False
+    if "JAVA" not in sys_type:
+        logger.debug(f"{node.sid}: not a Java stack ({sys_type}) — "
+                     "skipping CVE-2025-42884")
+        return False
+
+    host = node.ip or node.hostname
+    if not host:
+        return False
+
+    node.cve_2025_42884_checked = True
+
+    # Candidate AS Java HTTP ports: 50000 + nn*100 (the PCM admin WS rides the
+    # instance HTTP port, e.g. 50200 for J02).  Prefer known-open ports.
+    candidates = []
+    for inst in node.instances:
+        try:
+            nr = int(inst.instance_nr)
+        except (ValueError, TypeError):
+            continue
+        p = 50000 + nr * 100
+        if p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        for nr in (0, 1, 2, 3):
+            p = 50000 + nr * 100
+            if p not in candidates:
+                candidates.append(p)
+
+    for port in candidates:
+        try:
+            import sapmap_stop
+            if sapmap_stop.is_stop_requested():
+                return False
+        except ImportError:
+            pass
+        if not _scan_port(host, port, timeout=2.0):
+            continue
+        logger.info(f"{node.sid}: probing {host}:{port} for CVE-2025-42884")
+        p = _probe(host, port, timeout=timeout)
+        if not p.reachable:
+            continue
+        # Record whatever the detector found so the GUI can show the reason even
+        # when not vulnerable (e.g. patched → PRESENT_BUT_ENV_IGNORED).
+        node.cve_2025_42884_port = port
+        node.cve_2025_42884_verdict = p.verdict
+        node.cve_2025_42884_operations = list(p.operations or [])
+        node.cve_2025_42884_evidence = p.detail
+        if p.verdict == "JNDI_INJECTION_LIVE":
+            node.cve_2025_42884_vulnerable = True
+            logger.info(f"{node.sid}: VULNERABLE to CVE-2025-42884 on port {port}")
+            emit_finding(
+                "CRITICAL", node.sid,
+                f"CVE-2025-42884 EP PCM JNDI injection (unauth) on port {port}",
+                cve="CVE-2025-42884",
+                attack_capability="exploit.cve_2025_42884",
+            )
+            if not any(f.name.startswith("CVE-2025-42884") for f in node.findings):
+                node.findings.append(Finding(
+                    name="CVE-2025-42884 — EP PCM admin WS JNDI injection RCE",
+                    severity=Severity.CRITICAL,
+                    attack_techniques=_attack_for("exploit.cve_2025_42884"),
+                    description=(
+                        "SAP NetWeaver AS Java Enterprise Portal exposes the PCM "
+                        "admin SOAP web service (DefaultService_PcmSi) without "
+                        "authentication.  Its lookup/search/list operations copy a "
+                        "caller-controlled JNDI 'env' verbatim into "
+                        "new InitialContext(env), so an attacker-set "
+                        "java.naming.provider.url (rmi://attacker) turns the node "
+                        "into an RMI client whose lookup return is deserialised "
+                        "before any type check — arbitrary OS command execution as "
+                        "the AS Java service user (same SAP-SDO gadget family as "
+                        "CVE-2025-31324)."
+                    ),
+                    remediation=(
+                        "Apply SAP Security Note 3660969 (stops callers setting the "
+                        "JNDI environment) and companion 3660659 (serialFilter). "
+                        "Block /DefaultService_PcmSi/ at the Web Dispatcher if not "
+                        "needed; restrict outbound RMI/LDAP from AS Java hosts. "
+                        "CISA KEV — actively exploited."
+                    ),
+                    detail=f"Port {port} · ops={','.join(p.operations or [])} · {p.detail}",
+                ))
+                node.has_critical_finding = True
+            return True
+
+    return False
+
+
+# ---------------------------------------------------------------------------
 # CVE-2020-6287 (RECON) — LM Configuration Wizard unauth user creation
 # ---------------------------------------------------------------------------
 
