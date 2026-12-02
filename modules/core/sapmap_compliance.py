@@ -158,6 +158,7 @@ COMPLIANCE_MAP: Dict[str, List[str]] = {
     "exploit.cve_2020_6287":     ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
     "exploit.cve_2022_22536":    ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
     "exploit.cve_2025_31324":    ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
+    "exploit.cve_2025_42884":    ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
     "exploit.ms_betrusted":      ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
     "exploit.ms_ascs_gw_rogue":  ["SOX", "GDPR", "NIS2", "ISO27001", "DORA"],
 

@@ -318,6 +318,45 @@ CATALOG: Dict[str, Remediation] = {
         effort_minutes=120,
         severity_if_delayed="CRITICAL",
     ),
+    "exploit.cve_2025_42884": Remediation(
+        fix_summary=(
+            "Patch the EP PCM admin WS JNDI injection; block the endpoint; "
+            "restrict outbound RMI/LDAP from AS Java hosts"
+        ),
+        fix_steps=[
+            "Apply SAP Security Note 3660969 — it stops callers from setting the "
+            "JNDI environment on the PCM admin web service (the root fix) — and "
+            "the companion Note 3660659 (jdk.serialFilter deserialization "
+            "blocklist, defence in depth).",
+            "If the PCM admin WS is not needed externally, block "
+            "/DefaultService_PcmSi/ at the Web Dispatcher / reverse proxy, or "
+            "SICF-deactivate it.",
+            "Restrict OUTBOUND traffic from AS Java hosts (no arbitrary RMI/LDAP "
+            "egress) — this breaks the gadget-delivery leg even on an unpatched "
+            "node.",
+            "CISA KEV (actively exploited): run a compromise assessment — look for "
+            "AS Java outbound RMI/JRMP (1099) or LDAP connections and unexpected "
+            "child processes of the Java node running as <sid>adm.",
+        ],
+        verification=[
+            "Re-run SAPMAP → Check All CVE-2025-42884.  The verdict must move from "
+            "JNDI_INJECTION_LIVE to PRESENT_BUT_ENV_IGNORED (env no longer "
+            "honoured) or the endpoint must stop responding unauthenticated.",
+            "Confirm the detector's timing oracle no longer shows a "
+            "control-vs-closed-port differential (the server no longer dials an "
+            "attacker-directed socket from new InitialContext(env)).",
+        ],
+        refs=[
+            _note(3660969),
+            _note(3660659),
+            _cve("CVE-2025-42884"),
+            _attack("T1190"),
+            _attack("T1059"),
+        ],
+        requires_restart=True,    # AS Java patch restart
+        effort_minutes=120,
+        severity_if_delayed="CRITICAL",
+    ),
 
     "exploit.cve_2020_6287": Remediation(
         fix_summary=(
