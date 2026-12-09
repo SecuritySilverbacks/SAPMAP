@@ -161,7 +161,7 @@ def test_import_appserver_instances_creates_dispatcher_only(monkeypatch):
     is probed + recorded later by the post-import sweep."""
     import sap_ms_serverlist
     monkeypatch.setattr(sap_ms_serverlist, "query_app_servers",
-                        lambda ms_host, port=0: {
+                        lambda ms_host, port=0, saprouter="", **kw: {
                             "success": True,
                             "servers": [
                                 {"name": "srv_NPL_11", "host": "srv1",
@@ -185,7 +185,7 @@ def test_import_appserver_instances_creates_dispatcher_only(monkeypatch):
 def test_import_appserver_instances_skips_on_query_failure(monkeypatch):
     import sap_ms_serverlist
     monkeypatch.setattr(sap_ms_serverlist, "query_app_servers",
-                        lambda ms_host, port=0: {"success": False,
+                        lambda ms_host, port=0, saprouter="", **kw: {"success": False,
                                                  "error": "no reply"})
     node = SAPNode(sid="NPL", ip="10.0.0.1", hostname="h")
     node.instances = []
