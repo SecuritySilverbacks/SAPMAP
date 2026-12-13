@@ -1498,20 +1498,25 @@ def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
         with ThreadPoolExecutor(max_workers=4) as wexec:
             future_map = {}
             for p in wd_candidate_ports:
-                # HTTPS heuristic: 443, 8443, 44300, 50001 are TLS by default
-                is_https = p in (443, 8443, 44300, 50001)
+                # HTTPS heuristic: 443, 8443, 44300, 50001 are TLS by default.
+                # PR 5e: this is a GUESS — if the fingerprint fails against the
+                # guessed scheme, fingerprint_wd_with_scheme_fallback retries
+                # the opposite scheme before giving up.  So the operator's
+                # 192.168.2.209:8000 (HTTPS-on-canonical-HTTP-port) is
+                # correctly classified as icm_https instead of being dropped.
+                is_https_first = p in (443, 8443, 44300, 50001)
                 future_map[wexec.submit(
-                    fingerprint_web_dispatcher, host, p,
-                    https=is_https,
+                    fingerprint_wd_with_scheme_fallback, host, p,
+                    is_https_first=is_https_first,
                     timeout=min(timeout, 4),
                     saprouter="",     # WD fingerprint goes direct
-                )] = (p, is_https)
+                )] = (p, is_https_first)
             for fut in as_completed(future_map):
                 if _cancelled():
                     break
-                p, is_https = future_map[fut]
+                p, is_https_first = future_map[fut]
                 try:
-                    fp = fut.result()
+                    fp, is_https = fut.result()
                 except Exception as e:
                     print(f"[-]   {host}:{p}  WD fingerprint error: {e}")
                     if p == SCC_DEFAULT_PORT:
@@ -1686,7 +1691,30 @@ def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
         t0 = time.time()
         hits2 = _do_scan(pass2_ports, label="Pass 2")
         if not _cancelled():
-            result["open_ports"].update(hits2)
+            # PR 5e review Integration #1: don't clobber Pass-1
+            # fingerprint-confirmed service labels with Pass-2's
+            # formula-derived ones.  AS-Java ports 50000 / 50001 are in
+            # WELL_KNOWN_WD_PORTS and get a real HTTP/HTTPS fingerprint
+            # in Pass 1; a naive .update(hits2) overwrites the correct
+            # 'icm_https' / 'wd_https' label back to the formula-derived
+            # 'java_http' / 'java_https', which then misleads the wsRFC
+            # probe (_ICM_LABELS filter) and CVE-2022-22536 (uses the
+            # label's https-substring check) on operator-customized
+            # icm/server_port_<N> configs.  Pass-1 fingerprint
+            # confirmed = label starts with 'wd_' or 'icm_'.
+            for _p, _info in hits2.items():
+                _prev = (result["open_ports"].get(_p) or {}).get("service", "")
+                if _prev.startswith(("wd_", "icm_")):
+                    # Keep Pass-1's fingerprint-confirmed label, but let
+                    # Pass-2's instance_nr discovery promote the port's
+                    # instance from the placeholder 'WD'/'XX' to a real
+                    # 2-digit NN (the owning dispatcher said which
+                    # instance owns this port).
+                    _inst = _info.get("instance_nr")
+                    if _inst:
+                        result["open_ports"][_p]["instance_nr"] = _inst
+                else:
+                    result["open_ports"][_p] = _info
             print(f"[*] {host}: Pass 2 done in {time.time() - t0:.1f}s — "
                   f"{len(hits2)} port(s) open")
 
@@ -4745,6 +4773,128 @@ _WD_VERSION_RE = re.compile(
     rb"SAP\s+Web\s+Dispatcher[\s/]+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", re.I)
 _KERNEL_RELEASE_RE = re.compile(
     rb"sapwebdisp[^0-9]*([0-9]{3})\b", re.I)
+
+
+# PR 5e: known non-SAP Server header banners.  When the first fingerprint
+# probe answers with a clear non-SAP banner, we DON'T retry the opposite
+# scheme — a wrong-scheme probe against nginx isn't going to find SAP, and
+# paying 2x the probe cost on every non-SAP WD-candidate port on a /24
+# sweep is a real regression (review Performance #0).  The HTTPS-on-8000
+# case the retry is for is characterised by EMPTY or ambiguous banners (SAP
+# ICM with icm/HTTP/server_header_suppression=2) — exactly the cases this
+# list does NOT short-circuit.
+_KNOWN_NON_SAP_BANNER_PREFIXES = (
+    "nginx", "apache", "microsoft-iis", "caddy", "cloudflare",
+    "envoy", "jetty", "tomcat", "lighttpd", "haproxy", "openresty",
+    "varnish", "artifactory", "gunicorn", "uvicorn", "werkzeug",
+    "ecs", "awselb", "kestrel", "jsp",
+)
+
+
+def fingerprint_wd_with_scheme_fallback(
+        host: str, port: int,
+        *, is_https_first: bool,
+        timeout: float = 5,
+        saprouter: str = "") -> tuple[dict, bool]:
+    """Fingerprint a WD/ICM candidate port, retrying with the opposite
+    scheme if the first guess fails AND the result is ambiguous (PR 5e).
+
+    Returns ``(fp_dict, is_https_used)``.
+
+    The default WD-candidate loop guesses HTTP vs HTTPS from a hardcoded
+    list (``(443, 8443, 44300, 50001)`` → TLS, everything else → plain).
+    That's the SAP canonical scheme, but operators routinely override
+    ``icm/server_port_<N>`` to serve TLS on a canonical-HTTP port (or
+    vice versa).  Lab-verified case: S4H at ``192.168.2.209`` serves
+    HTTPS on 8000 — the HTTP fingerprint fails, the port is dropped,
+    wsRFC never sees it, and the operator sees a missing ICM port.
+
+    Retry policy — the second probe fires ONLY when the first fails or
+    returns an ambiguous result:
+
+    * First probe raises → retry opposite scheme; if the second
+      succeeds with a SAP signal, use it; if the second also raises,
+      re-raise the first exception (preserves the current drop path).
+    * First probe succeeds with ``is_wd`` OR ``is_sap_icm`` True →
+      return it as-is; no retry (fast path for correctly-configured
+      SAP landscapes).
+    * First probe returns a clear non-SAP ``server_header`` matching a
+      known non-SAP prefix (``_KNOWN_NON_SAP_BANNER_PREFIXES``) →
+      return as-is; no retry.  Prevents paying 2x the probe cost on
+      every nginx/apache port in a /24 sweep (PR 5e review:
+      Performance #0).
+    * First probe returns no SAP signal AND no clear non-SAP banner
+      (ambiguous: empty / garbled / server_header suppressed) → retry
+      opposite scheme; prefer the SAP-signal result if any; otherwise
+      keep the first.
+
+    The returned ``is_https_used`` drives the service label downstream
+    (``wd_https`` vs ``wd_http``, ``icm_https`` vs ``icm_http``), so a
+    port that was guessed HTTP but turned out to be HTTPS is tagged as
+    HTTPS — and vice versa.  This is the signal the wsRFC probe reads
+    at ``_ICM_LABELS`` to decide whether a port is a wsRFC candidate.
+    """
+    def _is_sap(fp):
+        return bool(fp.get("is_wd") or fp.get("is_sap_icm"))
+
+    def _is_clearly_non_sap(fp):
+        srv = (fp.get("server_header") or "").strip().lower()
+        if not srv:
+            # Empty / suppressed banner is the AMBIGUOUS case — this is
+            # exactly when SAP's icm/HTTP/server_header_suppression=2
+            # would leave us probing blind, so we DO want to retry.
+            return False
+        return any(srv.startswith(b) for b in _KNOWN_NON_SAP_BANNER_PREFIXES)
+
+    first_fp, first_exc = None, None
+    try:
+        first_fp = fingerprint_web_dispatcher(
+            host, port, https=is_https_first, timeout=timeout,
+            saprouter=saprouter)
+        if _is_sap(first_fp):
+            return first_fp, is_https_first
+        if _is_clearly_non_sap(first_fp):
+            # Clear non-SAP banner — wrong-scheme retry can't find SAP.
+            # Skip the retry to keep /24 sweeps fast.
+            return first_fp, is_https_first
+    except Exception as e:
+        first_exc = e
+
+    # First attempt failed to find a SAP signal (or raised).  Retry
+    # with the opposite scheme.
+    try:
+        second_fp = fingerprint_web_dispatcher(
+            host, port, https=(not is_https_first), timeout=timeout,
+            saprouter=saprouter)
+    except Exception:
+        # Both attempts raised — surface the first exception so the
+        # caller's existing drop-with-reason branch behaves identically
+        # to the pre-PR-5e code path.
+        if first_exc is not None:
+            raise first_exc
+        return first_fp, is_https_first
+
+    if _is_sap(second_fp):
+        # Operator-visible log: the hardcoded HTTPS-heuristic list was
+        # wrong for this port.  Naming the flip helps the operator spot
+        # custom icm/server_port_<N> configs (e.g. HTTPS-on-8000) and
+        # update their mental model of what the landscape looks like.
+        _was = "HTTPS" if is_https_first else "HTTP"
+        _now = "HTTP" if is_https_first else "HTTPS"
+        print(f"[*]   {host}:{port:<6} fingerprint retry: {_was} failed, "
+              f"{_now} found SAP signal — port kept (likely custom "
+              f"icm/server_port_<N>)")
+        return second_fp, (not is_https_first)
+    # Neither scheme found SAP.  If the first raised, surface the second
+    # (it's the only fp we have).  Otherwise keep the first — its
+    # ``server_header`` is more informative than a garbled response from
+    # the wrong-scheme probe (common: an HTTPS-only ICM answering
+    # TLS alert on an HTTP probe looks like binary garbage, not a server
+    # banner — the operator sees "non-SAP service (<garbage>)" which is
+    # confusing; the HTTPS probe's banner is cleaner).
+    if first_fp is None:
+        return second_fp, (not is_https_first)
+    return first_fp, is_https_first
 
 
 def fingerprint_web_dispatcher(host: str, port: int,
