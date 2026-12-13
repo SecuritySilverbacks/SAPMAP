@@ -141,16 +141,23 @@ class _FakeConn:
 
 
 def _mock_backends(monkeypatch, pure_capture=None, sdk_capture=None):
-    """Replace _get_rfc_backend / _get_pure_rfc_backend with capturing stubs."""
+    """Replace _get_rfc_backend / _get_pure_rfc_backend with capturing stubs.
+
+    Uses the module-object form of monkeypatch.setattr — the string form
+    would re-import ``sapmap_rfc`` by name at patch time, which binds to
+    a DIFFERENT module instance than this test file imports if an earlier
+    test (``test_rfc_auto_fallback.py``) ``del sys.modules[...]`` the
+    module.  Direct object refs keep us on the one true module.
+    """
     def _make_class(sink):
         def _factory(sdk_path=None, **params):
             if sink is not None:
                 sink["last_params"] = params
             return _FakeConn(**params)
         return _factory
-    monkeypatch.setattr("sapmap_rfc._get_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_rfc_backend",
                         lambda: _make_class(sdk_capture))
-    monkeypatch.setattr("sapmap_rfc._get_pure_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
                         lambda: _make_class(pure_capture))
 
 
@@ -180,11 +187,11 @@ def test_get_connection_wsrfc_drops_snc_params(monkeypatch):
     pure = {}
     _mock_backends(monkeypatch, pure_capture=pure)
     # Pretend a looted SNC identity is active + partner name set
-    monkeypatch.setattr("sapmap_rfc._snc_params_for",
+    monkeypatch.setattr(sapmap_rfc, "_snc_params_for",
                         lambda name: {"snc_sso": "0", "snc_myname": "me",
                                       "snc_partnername": name,
                                       "snc_lib": "/lib"} if name else {})
-    monkeypatch.setattr("sapmap_rfc._snc_config",
+    monkeypatch.setattr(sapmap_rfc, "_snc_config",
                         {"secudir": "/tmp/secudir",
                          "sapcryptolib": "/lib", "identity": "me"})
     n = SAPNode(sid="SJJ", ip="10.0.0.5",
@@ -204,10 +211,10 @@ def test_get_connection_wsrfc_drops_snc_params(monkeypatch):
 def test_get_connection_no_wsrfc_leaves_snc_and_saprouter_alone(monkeypatch):
     sdk, pure = {}, {}
     _mock_backends(monkeypatch, pure_capture=pure, sdk_capture=sdk)
-    monkeypatch.setattr("sapmap_rfc._snc_params_for",
+    monkeypatch.setattr(sapmap_rfc, "_snc_params_for",
                         lambda name: {"snc_sso": "0", "snc_partnername": name,
                                       "snc_lib": "/lib"} if name else {})
-    monkeypatch.setattr("sapmap_rfc._snc_config",
+    monkeypatch.setattr(sapmap_rfc, "_snc_config",
                         {"secudir": "/tmp/secudir",
                          "sapcryptolib": "/lib", "identity": "me"})
     n = SAPNode(sid="SJJ", ip="10.0.0.5",
@@ -270,9 +277,9 @@ def test_rfc_check_credentials_wsrfc_endpoint_routes_to_pure(monkeypatch):
             captured["final_backend"] = label
             return _Connect(**kw)
         return _factory
-    monkeypatch.setattr("sapmap_rfc._get_pure_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
                         lambda: _mk("pure"))
-    monkeypatch.setattr("sapmap_rfc._get_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_rfc_backend",
                         lambda: _mk("sdk"))
     code, detail = sapmap_rfc.rfc_check_credentials(
         "10.0.0.1", "00", "001", "SAPMAP00", "x",
@@ -294,7 +301,7 @@ def test_rfc_check_credentials_without_wsrfc_uses_normal_backend(monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def ping_verbose(self): return (True, "", "")
-    monkeypatch.setattr("sapmap_rfc._get_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_rfc_backend",
                         lambda: lambda sdk_path=None, **kw: _Connect(**kw))
     code, _ = sapmap_rfc.rfc_check_credentials(
         "10.0.0.1", "00", "001", "SAPMAP00", "x")
@@ -324,7 +331,7 @@ def test_rfc_system_info_over_wsrfc_structured_success(monkeypatch):
                 "RFCDEST": "", "RFCTIME": "20250101000000",
                 "RFCOPSYS": "Linux",
             }}
-    monkeypatch.setattr("sapmap_rfc._get_pure_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
                         lambda: lambda sdk_path=None, **kw: _Connect(**kw))
     r = sapmap_rfc.rfc_system_info_over_wsrfc(
         "10.0.0.5", 443, "/sap/bc/rfc",
@@ -348,7 +355,7 @@ def test_rfc_system_info_over_wsrfc_logon_failure_classified(monkeypatch):
         def __enter__(self):
             raise RuntimeError("Name or password is incorrect (repeat logon)")
         def __exit__(self, *a): return False
-    monkeypatch.setattr("sapmap_rfc._get_pure_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
                         lambda: lambda sdk_path=None, **kw: _BadConnect(**kw))
     r = sapmap_rfc.rfc_system_info_over_wsrfc(
         "10.0.0.5", 443, "/sap/bc/rfc",
@@ -364,7 +371,7 @@ def test_rfc_system_info_over_wsrfc_tls_failure_classified(monkeypatch):
         def __enter__(self):
             raise RuntimeError("SSL: WRONG_VERSION_NUMBER TLS handshake")
         def __exit__(self, *a): return False
-    monkeypatch.setattr("sapmap_rfc._get_pure_rfc_backend",
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
                         lambda: lambda sdk_path=None, **kw: _BadConnect(**kw))
     r = sapmap_rfc.rfc_system_info_over_wsrfc(
         "10.0.0.5", 443, "/sap/bc/rfc", user="u", password="p")
