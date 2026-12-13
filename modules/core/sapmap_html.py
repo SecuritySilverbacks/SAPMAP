@@ -1435,6 +1435,7 @@ body {
       <div class="ctx-item" data-action="standard_scan">&#128270; Standard Scan (fingerprint host)</div>
       <div class="ctx-item write-op" data-action="analyse_capabilities">&#128201; Analyse User Capabilities</div>
       <div class="ctx-item" data-action="rfc_system_info">&#128225; RFC System Info</div>
+      <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
       <div class="ctx-item" data-action="check_ms">&#128270; Check MS Betrusted &mdash; 10KBlaze (CVE-2020-6207)</div>
@@ -7364,6 +7365,18 @@ function showCtxMenu(e, sid) {
   const hasGwVuln = n && n.gw_vulnerable;
   const hasMsVuln = n && n.ms_vulnerable;
   const hasMsPort = n && n.ms_port > 0;
+  // Message Server present on the node by its PORT FINGERPRINT — the
+  // external sapms 36NN (what the app-server broadcast query uses) or the
+  // internal 39NN.  Deliberately NOT gated on n.ms_port>0: that flag is
+  // only set AFTER check_ms_betrusted has run, which would create a
+  // chicken-and-egg trap for the discovery entry (same reason the map-level
+  // 10KBlaze gate walks instance.ports instead).  Kept as an OR with the
+  // flag so a betrusted-populated port with no instance record still counts.
+  const hasMsPortDiscover = hasMsPort || (n && (n.instances || []).some(i =>
+    Object.entries(i.ports || {}).some(([p, s]) =>
+      s === 'sapms' || s === 'ms_internal'
+      || (Number(p) >= 3600 && Number(p) <= 3699)
+      || (Number(p) >= 3900 && Number(p) <= 3999))));
   // Per-node Spray entry (#69) only makes sense when the landscape
   // pool holds at least one candidate.  Mirrors the backend's
   // landscape_password_pool gate (modules/discovery/sapmap_pwspray.py
@@ -8168,6 +8181,10 @@ function showCtxMenu(e, sid) {
     // outright on pure-WD nodes so the menu stays tidy.
     'check_ms':         !!n.is_web_dispatcher
                           && !isAbapStack && !isJavaStack,
+    // Discover Application Server nodes — ABAP-stack precondition plus a
+    // Message Server port on the node (the server-list query targets the
+    // MS).  Hidden outright when either is missing so the menu stays tidy.
+    'discover_app_servers': !(isAbapStack && hasMsPortDiscover),
     // Harvest BTP Credentials — hide whenever the action can't
     // meaningfully run.  Operator feedback: it was previously
     // shown on every ABAP+Java node even though the backend
@@ -9897,6 +9914,10 @@ async function ctxAction(action) {
       await api('POST', `node/${sid}/rfc_system_info`); break;
     case 'check_gw':
       await api('POST', `node/${sid}/check_gw`); break;
+    case 'discover_app_servers':
+      await api('POST', `node/${sid}/discover_app_servers`);
+      showToast('Discovering application servers via the Message Server — new instances appear on the node (watch console)', 'info');
+      break;
     case 'check_ms':
       await api('POST', `node/${sid}/check_ms`); break;
     case 'check_cve_31324':

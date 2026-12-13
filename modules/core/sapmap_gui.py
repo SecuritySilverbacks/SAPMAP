@@ -3951,11 +3951,38 @@ def run_landscape_post_import_sweep(state, added_sids,
     return processed
 
 
-def _import_appserver_instances(node, ms_host: str, ms_port) -> int:
+def _host_id_tokens(*values) -> set:
+    """Normalise a set of host identifiers (hostnames / IPs) into comparable
+    tokens.  Lower-cased and de-duplicated; a dotted *hostname* (not an IPv4
+    literal) is additionally indexed by its short form so a short record host
+    matches a stored FQDN and vice-versa."""
+    toks = set()
+    for v in values:
+        v = (v or "").strip().lower()
+        if not v:
+            continue
+        toks.add(v)
+        # FQDN (contains a dot, not a bare IPv4) → also index the short host.
+        if "." in v and not v.replace(".", "").isdigit():
+            toks.add(v.split(".", 1)[0])
+    return toks
+
+
+def _import_appserver_instances(node, ms_host: str, ms_port,
+                                skip_existing: bool = False) -> int:
     """Fan out from a Message Server to its application servers and add a
     dispatcher (32NN) InstanceInfo per server to ``node``; the gateway is
     probed and recorded later by the post-import sweep (issue #135), not
     assumed here.
+
+    ``skip_existing`` — when True, an app server whose instance number is
+    ALREADY materialised on the node is skipped instead of appended.  The
+    Message Server frequently runs on a central instance (DVEBMGS/ASCS)
+    that ITSELF carries a dialog work process, so the server-list reports
+    that instance as an application server too; without this guard the
+    node would grow a duplicate NN.  The post-import XML fan-out leaves it
+    False (it imports onto a freshly-built node), the interactive
+    "Discover Application Server nodes" action sets it True.
 
     Uses the ``servers`` list returned by ``query_app_servers``.  Only
     application servers running a dialog work process ("DIA" in
@@ -3974,7 +4001,13 @@ def _import_appserver_instances(node, ms_host: str, ms_port) -> int:
 
     if not ms_port:
         return 0
-    res = query_app_servers(ms_host, port=int(ms_port))
+    # Tunnel the server-list query through this node's SAProuter when one is
+    # configured — the Message Server port (36NN/39NN) is almost never
+    # directly reachable in a routed landscape, so a direct connect would
+    # just time out.  query_app_servers wraps both its strategies in the
+    # NI_ROUTE hop when given a route prefix.
+    saprouter = getattr(node, "saprouter", "") or ""
+    res = query_app_servers(ms_host, port=int(ms_port), saprouter=saprouter)
     if not res.get("success"):
         print(f"[*]   app-server scan skipped ({res.get('error', 'no reply')})")
         return 0
@@ -3982,6 +4015,24 @@ def _import_appserver_instances(node, ms_host: str, ms_port) -> int:
     # Domain suffix from the MS FQDN, e.g.
     # "vhabcsdacs.democomp.net" -> "democomp.net".
     domain = ms_host.split(".", 1)[1] if "." in ms_host else ""
+
+    # Snapshot the (instance_nr -> host tokens) already on the node so the
+    # dialog-on-MS dedup (see ``skip_existing``) compares against the
+    # pre-import state.  Issue #246: a single SAPNode can genuinely span
+    # MULTIPLE physical hosts, so two app servers may share an instance
+    # number on DIFFERENT hosts — the dedup must therefore match on
+    # (instance_nr, host), never on the instance number alone.
+    existing_by_nr: dict = {}
+    if skip_existing:
+        for i in node.instances:
+            nr = getattr(i, "instance_nr", "")
+            toks = _host_id_tokens(getattr(i, "hostname", ""),
+                                   getattr(i, "ip", ""))
+            if not toks:
+                # Placeholder MS instance that carries no own host — it lives
+                # on the node-level host (the MS/ASCS box).
+                toks = _host_id_tokens(node.hostname, node.ip)
+            existing_by_nr.setdefault(nr, set()).update(toks)
 
     imported = 0
     for srv in res.get("servers", []):
@@ -4016,6 +4067,19 @@ def _import_appserver_instances(node, ms_host: str, ms_port) -> int:
         # lacks, so a re-import no longer piles up duplicate NNs).
         if node.is_instance_suppressed(inst_nr):
             continue
+        # Dialog-on-MS dedup: the central instance that hosts the Message
+        # Server often runs a dialog WP itself, so the server-list reports
+        # it as an app server even though it is already on the node.  Match
+        # on (instance_nr, host): only skip when an instance with this NR AND
+        # the SAME host is already present — a same-NR instance on a
+        # DIFFERENT host is a distinct app server and must still be added.
+        prior_hosts = existing_by_nr.get(inst_nr)
+        if prior_hosts and (_host_id_tokens(fqdn_host, rec_host, ip)
+                            & prior_hosts):
+            print(f"[*]   app server {srv.get('name', '')} already present "
+                  f"as instance {inst_nr} on {fqdn_host} — skipped "
+                  f"(dialog-on-MS)")
+            continue
         node.instances.append(InstanceInfo(
             instance_nr=inst_nr, ip=ip,
             # Issue #246 — carry this app server's own host so the gateway/
@@ -4030,6 +4094,43 @@ def _import_appserver_instances(node, ms_host: str, ms_port) -> int:
               f"({ip})  dispatcher :{3200 + nn}  (gateway probed post-import)")
 
     return imported
+
+
+def _node_ms_endpoint(node):
+    """Return ``(host, port)`` of this node's Message Server for a
+    server-list query, or ``(host_or_None, 0)`` when none is known.
+
+    The external (public) ``sapms`` port 36NN is preferred — that is the
+    logon-group broadcast port the server-list query is designed for — but
+    the internal 39NN port also works (``query_app_servers`` reaches it via
+    its LOGIN_2 strategy), and ``node.ms_port`` (populated by the betrusted
+    check) is the final fallback.  The per-instance host is used when the
+    MS instance carries its own ip/hostname, else the node-level host.
+    """
+    ext = None
+    internal = None
+    for inst in node.instances:
+        inst_host = (inst.hostname or inst.ip
+                     or node.ip or node.hostname)
+        for p, svc in (inst.ports or {}).items():
+            try:
+                pi = int(p)
+            except (TypeError, ValueError):
+                continue
+            low = (svc or "").lower()
+            if (low == "sapms" or 3600 <= pi <= 3699) and ext is None:
+                ext = (inst_host, pi)
+            elif (low == "ms_internal" or 3900 <= pi <= 3999) \
+                    and internal is None:
+                internal = (inst_host, pi)
+    if ext:
+        return ext
+    if internal:
+        return internal
+    ms_port = int(getattr(node, "ms_port", 0) or 0)
+    if ms_port:
+        return (node.ip or node.hostname, ms_port)
+    return (node.ip or node.hostname or None, 0)
 
 
 def create_app(api: SAPMAPApi) -> Bottle:
@@ -9519,6 +9620,51 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 print(f"[~] {sid}: MS port {node.ms_port} reachable but ACL-protected")
 
         _bg(f"{sid}:check_ms", "Check MS Betrusted", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/discover_app_servers", method="POST")
+    def node_discover_app_servers(sid):
+        """Enumerate this system's application servers via the public
+        Message Server protocol (``sap_ms_serverlist.query_app_servers``)
+        and add each one as a dispatcher InstanceInfo on the node.
+
+        Read-only against the target — this is the logon-group broadcast
+        the MS public port is designed to answer, not an exploit.  The MS
+        instance that itself runs a dialog WP is already on the node, so
+        the fan-out dedups against existing instance numbers
+        (``skip_existing=True``)."""
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        ms_host, ms_port = _node_ms_endpoint(node)
+        if not ms_host:
+            return json.dumps({"error": f"Node {sid} has no host/IP"})
+        if not ms_port:
+            return json.dumps(
+                {"error": f"No Message Server port found on {sid}"})
+
+        def _run():
+            via = (f" via SAProuter {node.saprouter}"
+                   if getattr(node, "saprouter", "") else "")
+            print(f"[*] {sid}: Discovering application servers via Message "
+                  f"Server {ms_host}:{ms_port}{via} ...")
+            before = len(node.instances)
+            added = _import_appserver_instances(
+                node, ms_host, ms_port, skip_existing=True)
+            if added:
+                # Derive instance roles (PAS/AAS/...) for the new entries so
+                # the map / details panel label them correctly.
+                node.recompute_instance_roles()
+                print(f"[+] {sid}: {added} application server instance(s) "
+                      f"added (node now has {len(node.instances)}, was "
+                      f"{before})")
+            else:
+                print(f"[*] {sid}: no new application server instances added")
+
+        _bg(f"{sid}:discover_app_servers",
+            "Discover Application Server nodes", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/wd_rediscover", method="POST")
