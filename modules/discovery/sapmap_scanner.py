@@ -3138,7 +3138,7 @@ def check_wsrfc_endpoint(node: SAPNode, *,
         else:
             path = override if override.startswith("/") else "/" + override
 
-    checked_at = _dt.datetime.utcnow().isoformat() + "Z"
+    checked_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
     if not candidates:
         node.wsrfc_info = {
             "classification": "no_icm_ports",
