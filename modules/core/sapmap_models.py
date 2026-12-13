@@ -965,6 +965,12 @@ class SAPNode:
     wsrfc_info: dict = field(default_factory=dict)
     wsrfc_override: str = ""
     wsrfc_rfcdes_entries: list = field(default_factory=list)
+    # PR 2 of #305 — TLS verify switch for authenticated wsRFC dials.
+    # Default True (fail-closed per project memory btp_tls_certifi_238).
+    # Operator can toggle to False via scripting / MCP configure_system
+    # when a lab target serves wsRFC with a self-signed cert the SAPMAP
+    # trust store doesn't recognise.
+    wsrfc_tls_verify: bool = True
     scc_links: list = field(default_factory=list)       # SCC hosts whose mappings reach this node
     # Inbound trusted-RFC ACL (from RFCSYSACL table).  Each entry:
     # {rfcsysid, rfcclient, rfcequser, rfcuser, rfcsnc, rfcsameusr}
@@ -1640,6 +1646,7 @@ class SAPNode:
             "wsrfc_info": dict(self.wsrfc_info or {}),
             "wsrfc_override": self.wsrfc_override,
             "wsrfc_rfcdes_entries": list(self.wsrfc_rfcdes_entries),
+            "wsrfc_tls_verify": self.wsrfc_tls_verify,
             "scc_links": list(self.scc_links),
             "rfcsysacl_entries": list(self.rfcsysacl_entries),
             "sapsys_cert_subject_dn": self.sapsys_cert_subject_dn,
@@ -1805,6 +1812,7 @@ class SAPNode:
             wsrfc_info=dict(d.get("wsrfc_info", {})),
             wsrfc_override=d.get("wsrfc_override", ""),
             wsrfc_rfcdes_entries=list(d.get("wsrfc_rfcdes_entries", [])),
+            wsrfc_tls_verify=d.get("wsrfc_tls_verify", True),
             scc_links=list(d.get("scc_links", [])),
             rfcsysacl_entries=list(d.get("rfcsysacl_entries", [])),
             sapsys_cert_subject_dn=d.get("sapsys_cert_subject_dn", ""),

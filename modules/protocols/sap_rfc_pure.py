@@ -250,6 +250,28 @@ class RFCConnection:
                 filtered['snc_qop'] = int(filtered['snc_qop'])
             except (ValueError, TypeError):
                 pass
+        # WebSocket RFC (issue #305) — ``ws_tls_verify`` must be a bool.
+        # SAPMAP code passes a bool directly, but the GUI / scripting /
+        # MCP layers can push strings through the JSON POST body
+        # (``"true"`` / ``"false"``) which would both evaluate truthy on
+        # the saprfclib side and silently enable cert verification — or
+        # worse, in the ``"false"`` case, lull an operator into thinking
+        # verification is off.  Coerce defensively, mirroring the
+        # ``snc_sso`` string→bool coercion above.  NEVER default-False —
+        # per memory ``btp_tls_certifi_238`` we fail closed on TLS.
+        if 'ws_tls_verify' in filtered:
+            v = filtered['ws_tls_verify']
+            if isinstance(v, str):
+                filtered['ws_tls_verify'] = (
+                    v.strip().lower() in ('1', 'true', 'yes', 'on'))
+            else:
+                filtered['ws_tls_verify'] = bool(v)
+        # saprfclib expects wsport as int (SAPMAP may receive it as str).
+        if 'wsport' in filtered:
+            try:
+                filtered['wsport'] = int(filtered['wsport'])
+            except (ValueError, TypeError):
+                pass
         try:
             self._conn = _lib.connect(**filtered)
         except _lib.SapRfcError as e:
