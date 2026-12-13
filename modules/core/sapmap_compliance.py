@@ -95,6 +95,7 @@ COMPLIANCE_MAP: Dict[str, List[str]] = {
     "recon.diag_scrape":          ["NIS2", "ISO27001"],
     "recon.sapcontrol_query":     ["NIS2", "ISO27001"],
     "recon.snc_posture":          ["NIS2", "ISO27001"],
+    "recon.wsrfc_endpoint_check": ["NIS2", "ISO27001"],
     "recon.client_enum":          ["NIS2", "ISO27001"],
     "recon.user_enum":            ["GDPR", "NIS2", "ISO27001"],
     "recon.brute_force_default":  ["SOX", "NIS2", "ISO27001"],

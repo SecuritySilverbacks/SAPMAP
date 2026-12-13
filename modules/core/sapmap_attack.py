@@ -235,6 +235,12 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # SNC posture check — no auth, no exploit, but observes crypto
     # config on the target.  System-info + network-service discovery.
     "recon.snc_posture":         ["T1082", "T1046"],
+    # Issue #305 — WebSocket RFC endpoint detection at /sap/bc/rfc.
+    # T1082 System Information Discovery + T1046 Network Service Discovery:
+    # the probe fingerprints an SAP RFC transport over standard HTTPS
+    # infrastructure, telling an attacker both that the host runs SAP
+    # (via ICM identity) and which alternative transport is available.
+    "recon.wsrfc_endpoint_check":["T1082", "T1046"],
     # DIAG-based default-cred sweep against 16 SAP-shipped accounts.
     # Password-guessing (T1110.001) + attempting valid accounts
     # (T1078.001) — separate key from creds.default_probe (SCC) because
