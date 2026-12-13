@@ -2320,7 +2320,7 @@ def check_ms_info_disclosure(node: SAPNode, timeout: float = 5.0,
             persist_node=False,
         )
         node.findings.append(Finding(
-            name="Message Server HTTP text/dump Info Disclosure",
+            name="Message Server HTTP text/dump Info Disclosure (CVE-2026-120179)",
             severity=Severity.HIGH,
             attack_techniques=_attack_for("recon.ms_info_disclosure"),
             description=(
