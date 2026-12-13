@@ -1191,7 +1191,8 @@ CATALOG: Dict[str, Remediation] = {
     "recon.ms_info_disclosure": Remediation(
         fix_summary=(
             "Enforce the Message Server ACLs so /msgserver/text/dump "
-            "and /msgserver/text/logon require authorisation"
+            "and /msgserver/text/logon require authorisation "
+            "(disclosure tracked as CVE-2026-120179, SAP Note 3830809)"
         ),
         fix_steps=[
             "Configure ms/acl_info to point at a restrictive ACL file "
@@ -1218,6 +1219,9 @@ CATALOG: Dict[str, Remediation] = {
             "MS_DUMP_PARAMS banner.",
         ],
         refs=[
+            ("SAP Note 3830809 — CVE-2026-120179 (Message Server "
+             "text/dump information disclosure)",
+             "https://launchpad.support.sap.com/#/notes/3830809"),
             ("SAP Note 1421005 — ms/acl_info configuration",
              "https://launchpad.support.sap.com/#/notes/1421005"),
             ("SAP Note 2696233 — ms/HTTP/acl_info configuration",

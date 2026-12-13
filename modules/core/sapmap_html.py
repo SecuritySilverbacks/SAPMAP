@@ -1110,7 +1110,7 @@ body {
       <div class="dd-item" onclick="checkAllCve22536()">&#128272; Check All CVE-2022-22536 (ICMAD)</div>
       <div class="dd-item" onclick="checkAllCve58240()">&#128272; Check All CVE-2026-58240 (MS ASCS_GW rogue reg.)</div>
       <div class="dd-item" onclick="checkAllRouterInfo()">&#128272; Check All SAProuter Info Leak</div>
-      <div class="dd-item" onclick="checkAllMsInfoDisclosure()">&#128272; Check All MS Info Disclosure (text/dump ACL)</div>
+      <div class="dd-item" onclick="checkAllMsInfoDisclosure()">&#128272; Check All MS Info Disclosure (text/dump ACL) — CVE-2026-120179</div>
       <div class="dd-item" onclick="checkAllSnc()">&#128274; Check All SNC Posture</div>
       <div class="dd-sep"></div>
       <div class="dd-header">Analysis</div>
@@ -1454,7 +1454,7 @@ body {
       <div class="ctx-item write-op" data-action="client_roles">&#128202; Retrieve Client Roles</div>
       <div class="ctx-item write-op" data-action="default_creds">&#9888; Check Default Accounts</div>
       <div class="ctx-item" data-action="check_router_info">&#128268; Check SAProuter Info Leak</div>
-      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Fix: set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128268; Check MS Info Disclosure (text/dump ACL)</div>
+      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Tracked as CVE-2026-120179 (SAP Note 3830809); the fix is to enforce the MS ACLs — set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128268; Check MS Info Disclosure (text/dump ACL) — CVE-2026-120179</div>
       <div class="ctx-item" data-action="scan_logon_banners" title="DIAG logon-banner secret scan (issue #68).  Opens one DIAG session to the dispatcher (32XX), scrapes the login screen's DYNT atom text — the message admins typically put there (support contacts, service account hints, maintenance notes, QR links, etc.) — and runs the result through the sap_logon_text_secrets regex catalogue.  Flags admin-posted credentials (user/password adjacency across EN/DE/ES/NL, SAP*/DDIC/EARLYWATCH names near a password label), AWS keys / private keys / JWTs / bearer tokens, email addresses, phone numbers and infra IPs.  Raw banner text + findings JSON land in loot/logon_banners/&lt;SID&gt;/ per scan; CRITICAL/HIGH hits bubble into the findings bus and the top banner.  Operator textarea on the modal accepts additional regex (one per line, optional 'SEV:' prefix) for tenant-specific keywords.">&#128269; Scan Logon Banner for Secrets</div>
       <div class="ctx-item" data-action="router_scan">&#128270; Scan Internally via SAProuter</div>
     </div>
@@ -2538,7 +2538,7 @@ body {
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-22536" checked> CVE-2022-22536 — ICMAD smuggle (ABAP / Java / WD)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-58240" checked> CVE-2026-58240 — MS ASCS_GW rogue registration (ABAP only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-router-info" checked> SAProuter Info Leak (SAProuter nodes)</label>
-      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms-info" checked> MS text/dump Info Disclosure (ABAP / dual-stack / WD)</label>
+      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms-info" checked> MS text/dump Info Disclosure — CVE-2026-120179 (ABAP / dual-stack / WD)</label>
       <label class="autopwn-cb" style="color:#d29922">
         <input type="checkbox" id="vsel-default-creds">
         Default Credentials Test (DIAG) &mdash; <strong>may LOCK accounts</strong>
@@ -12654,7 +12654,7 @@ function showDetails(sid, opts) {
           + 'onclick="openLootBrowser()">&#128194; Open Loot Browser</button>'
         : '';
       return '<div class="detail-section">' +
-        '<h4 style="color:#f85149">&#128268; MS Info Disclosure (Vulnerable — HIGH)</h4>' +
+        '<h4 style="color:#f85149">&#128268; MS Info Disclosure — CVE-2026-120179 (Vulnerable — HIGH)</h4>' +
         '<div class="detail-row"><span class="detail-key">Endpoint</span>'
           + '<span class="detail-val" style="font-family:monospace;font-size:11px">'
           + escHtml(dumpUrl) + '</span></div>' +
@@ -12680,7 +12680,7 @@ function showDetails(sid, opts) {
         (openLootBtn ? '<div style="margin-top:8px">' + openLootBtn + '</div>' : '') +
         '<div style="color:#8b949e;font-size:11px;margin-top:6px">'
           + 'Fix: set <code>ms/acl_info</code> and <code>ms/HTTP/acl_info</code> '
-          + '(SAP Notes 1421005 / 2696233).  After the ACL loads, the '
+          + '(CVE-2026-120179, SAP Note 3830809; ACL config SAP Notes 1421005 / 2696233).  After the ACL loads, the '
           + '<code>text/dump</code> endpoint returns HTTP 403.'
           + '</div>' +
         '</div>';
