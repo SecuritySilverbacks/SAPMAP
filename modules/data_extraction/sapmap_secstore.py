@@ -37,6 +37,7 @@ except ImportError:
 
 import sapmap_rfc
 from sapmap_models import Credentials, RFCConnection
+from sapmap_models import is_http_like, is_rfc_like, is_wsrfc
 from sapmap_errors import format_rfc_exception
 
 # ---------------------------------------------------------------------------
@@ -1897,7 +1898,7 @@ def integrate_results(node, state, results: list):
         for conn in state.get_connections_from(node.sid):
             if conn.destination_name == dest:
                 conn.secstore_password = entry["password"]
-                label = ("HTTP" if conn.conn_type == "http"
+                label = ("HTTP" if is_http_like(conn)
                          else "RFC")
                 print(f"[+] SecStore: enriched {label} dest {dest} "
                       f"with password")
@@ -1964,7 +1965,7 @@ def integrate_results(node, state, results: list):
     # and — for Type H — create credentials there so the RFC-based
     # exploitation chain can pivot through.
     for conn in state.get_connections_from(node.sid):
-        if conn.conn_type != "http":
+        if not is_http_like(conn):
             continue
         if not conn.secstore_password or not conn.rfc_user:
             continue

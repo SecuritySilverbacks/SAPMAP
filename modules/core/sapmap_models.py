@@ -2116,8 +2116,15 @@ class RFCConnection:
     # Connection type.  Default "rfc" covers classic Type-3 RFC plus
     # Type-T (where sapxpg_remote_works is the active marker).  "http"
     # is set for AS Java HTTP destinations pulled from J2EE_CONFIGENTRY
-    # — Java→Java admin / service calls using BASICAUTH etc.
-    conn_type: str = "rfc"          # "rfc" | "http"
+    # — Java→Java admin / service calls using BASICAUTH etc.  "wsrfc"
+    # (issue #305 PR 3) tags SM59 type-W destinations — RFC over
+    # WebSocket.  A wsRFC destination uses the same ABAP ``CALL FUNCTION``
+    # dispatch as a classic Type-3 call (``is_rfc_like()`` returns True)
+    # but the transport is HTTPS/WSS on ``/sap/bc/rfc`` instead of CPIC
+    # on 33NN.  Use the ``is_wsrfc`` / ``is_http_like`` / ``is_rfc_like``
+    # helpers below rather than open-coding string comparisons so new
+    # conn_type values pick up the right semantics automatically.
+    conn_type: str = "rfc"          # "rfc" | "http" | "wsrfc"
     # Raw RFCTYPE from the SM59 / RFCDES row.  Kept separately from
     # conn_type so the operator can tell "G = HTTP to external
     # server" apart from "H = HTTP to ABAP system" — the
@@ -2273,6 +2280,64 @@ class RFCConnection:
         # Filter out unknown keys for forward compatibility
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in known})
+
+
+# ---------------------------------------------------------------------------
+# RFCConnection transport-kind predicates (issue #305 PR 3)
+# ---------------------------------------------------------------------------
+#
+# Centralising the ``conn_type`` interpretation rules in a handful of
+# predicates — rather than letting every caller open-code
+# ``conn.conn_type == "http"`` — buys two things:
+#
+#   1. Semantics stay in ONE place.  A reader who wants to know "does
+#      wsRFC belong to the HTTP family?" reads ``is_http_like`` once
+#      and gets the answer, rather than scanning 17 call sites and
+#      discovering some treat wsRFC as HTTP-like while others don't.
+#   2. Adding a new transport in the future (SOAP-RFC over gRPC, say)
+#      only needs these predicates updated — the 17 call sites keep
+#      working.
+#
+# Sorted by "narrowest first": ``is_wsrfc`` is the most specific,
+# ``is_rfc_like`` covers both RFC families, ``is_http_like`` is the
+# HTTP-destination family.  No predicate returns True for an unknown
+# conn_type value — that's the safe default: a caller that would have
+# dispatched to an HTTP-specific handler on the old ``== "http"`` check
+# continues to dispatch there only when conn_type is EXACTLY "http".
+
+
+def is_wsrfc(conn) -> bool:
+    """Return True iff ``conn`` is a WebSocket-RFC destination (SM59 type W).
+
+    A wsRFC destination uses the same ABAP ``CALL FUNCTION`` dispatch as
+    a classic Type-3 RFC, so ``is_rfc_like()`` also returns True for it.
+    """
+    return (getattr(conn, "conn_type", "") or "").lower() == "wsrfc"
+
+
+def is_http_like(conn) -> bool:
+    """Return True iff ``conn`` is an HTTP destination (SM59 type G / H).
+
+    Covers the ICF-routed REST / SOAP use cases (``conn.http_url``,
+    ``conn.http_auth_type``, Java admin BASICAUTH, BTP sap-platform
+    http destinations).  Deliberately does NOT include wsRFC: wsRFC
+    carries RFC payload over an HTTP tunnel but the dispatch is still
+    ``CALL FUNCTION``, not a REST / SOAP call.
+    """
+    return (getattr(conn, "conn_type", "") or "").lower() == "http"
+
+
+def is_rfc_like(conn) -> bool:
+    """Return True iff ``conn`` is dispatched via ABAP ``CALL FUNCTION``.
+
+    True for classic Type-3 RFC (``"rfc"``) AND WebSocket RFC
+    (``"wsrfc"``).  Used by the exploitation / enrichment paths that
+    need to know "can I run a BAPI through this edge?" — the answer
+    is yes for both transports (the ABAP side is identical; only the
+    wire layer under ``CALL FUNCTION`` differs).  False for HTTP
+    destinations and for unknown ``conn_type`` values.
+    """
+    return (getattr(conn, "conn_type", "") or "").lower() in ("rfc", "wsrfc")
 
 
 # ---------------------------------------------------------------------------

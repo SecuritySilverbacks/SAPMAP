@@ -20,7 +20,8 @@ from bottle import Bottle, BaseRequest, request, response, static_file
 BaseRequest.MEMFILE_MAX = 512 * 1024 * 1024
 
 from sapmap_models import (SAPMAPState, SAPNode, InstanceInfo, RFCConnection,
-                           Credentials, CreatedUser, Finding, Severity)
+                           Credentials, CreatedUser, Finding, Severity,
+                           is_http_like, is_rfc_like, is_wsrfc)
 from sapmap_findings import emit_finding
 from sapmap_html import get_html
 import sapmap_scanner
@@ -13782,7 +13783,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # Type H/G connections don't populate target_host/target_ip —
                 # the host lives inside http_url.  Extract it so the self-
                 # check doesn't default to is_self=True on empty strings.
-                if not th and not ti and conn.conn_type == "http" and conn.http_url:
+                if not th and not ti and is_http_like(conn) and conn.http_url:
                     try:
                         from urllib.parse import urlparse as _urlparse
                         _parsed_host = (_urlparse(conn.http_url).hostname or "").strip()
@@ -13811,7 +13812,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     # so find_node_by_host can resolve the target.
                     _th = conn.target_host or ""
                     _ti = conn.target_ip or ""
-                    if not _th and not _ti and conn.conn_type == "http" and conn.http_url:
+                    if not _th and not _ti and is_http_like(conn) and conn.http_url:
                         try:
                             from urllib.parse import urlparse as _up
                             _url_host = (_up(conn.http_url).hostname or "").strip()
@@ -13850,7 +13851,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     return
                 host = conn.target_ip or conn.target_host or ""
                 # HTTP connections carry the host in http_url only.
-                if not host and conn.conn_type == "http" and conn.http_url:
+                if not host and is_http_like(conn) and conn.http_url:
                     try:
                         from urllib.parse import urlparse as _up2
                         host = (_up2(conn.http_url).hostname or "").strip()
@@ -13870,7 +13871,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # empty; ping-returned remote_instance_nr (identity
                 # probe) still wins below when it fires.
                 if (inst == "00" and not conn.target_instance_nr
-                        and conn.conn_type == "http" and conn.http_url):
+                        and is_http_like(conn) and conn.http_url):
                     _derived = _derive_inst_from_url_port(conn.http_url)
                     if _derived:
                         inst = _derived
@@ -13898,7 +13899,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # probes the wrong port entirely.  http_dest_ping is
                 # the correct path: TCP+GET on the URL, ICF-NF marker
                 # lift, Note 1177315 reinterpretation.
-                if conn.conn_type == "http":
+                if is_http_like(conn):
                     ping = sapmap_rfc.http_dest_ping(conn, timeout=5.0)
                 elif soap_session is not None:
                     # Phase 3b: route DEST_CHECK_CONNECTION through SOAP
@@ -13975,7 +13976,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
                     # For HTTP connections without instance from ping,
                     # fall back to direct HTTP probe.
-                    if (conn.conn_type == "http"
+                    if (is_http_like(conn)
                             and conn.http_url
                             and not ping_inst):
                         try:
@@ -14152,7 +14153,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     # prefer the instance_nr from the HTTP probe
                     # (RFC_SYSTEM_INFO / error page) over guessing
                     # from the port number.
-                    if conn.conn_type == "http" and conn.http_url:
+                    if is_http_like(conn) and conn.http_url:
                         try:
                             from urllib.parse import urlparse as _up3
                             _purl = _up3(conn.http_url)
@@ -14267,7 +14268,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     discovered[key]["remote_sid"] = dest_sid
                     api.state.add_connection(conn)
                     time.sleep(1.2)  # longer pause for new system discovery
-                    label = ("HTTP" if conn.conn_type == "http"
+                    label = ("HTTP" if is_http_like(conn)
                              else "RFC")
                     print(f"[+] Discovered {dest_sid} via {label} dest "
                           f"({remote_host}/{host}, "
