@@ -593,6 +593,18 @@ def find_wsrfc_route_for_node(state, target_node) -> dict:
     if wsrfc_info.get("via_saprouter") and not override:
         return None
 
+    # PR 5d asymmetry guard: if the scanner confirmed only a plain-HTTP
+    # endpoint (scheme=ws), a dispatcher-side dial would also fail at
+    # the TLS handshake because saprfclib.connect_ws is TLS-only.
+    # Mirror the connection-seam's cpic_fallback_plain_http route so the
+    # dispatch-ladder falls through to CPIC+SOAP-RFC+SXPG instead of
+    # silently claiming a wsRFC route it cannot complete.  Opt-outs
+    # mirror the via_router case: wsrfc_override (operator supplies an
+    # alternate, typically wss://, endpoint).
+    scheme = (wsrfc_info.get("scheme") or "").strip().lower()
+    if scheme == "ws" and not override:
+        return None
+
     # Find a credential that works on this target.  Prefer an
     # explicitly ``verified`` Credentials entry (operator confirmed OR
     # an earlier check_credentials proved it); fall back to a
@@ -16619,6 +16631,24 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 prefer="soap_rfc")
         elif method == "wsrfc":
             if not wsrfc_route:
+                # PR 5d: when the scanner found a plain-HTTP wsRFC endpoint
+                # (scheme=ws) and no wsrfc_override is set,
+                # find_wsrfc_route_for_node returns None even though
+                # wsrfc_available is True — because saprfclib.connect_ws
+                # is TLS-only.  Name that cause explicitly so the operator
+                # doesn't stare at wsrfc_available=True + verified cred
+                # wondering what the error means.
+                _info = getattr(node, "wsrfc_info", None) or {}
+                _scheme = (_info.get("scheme") or "").strip().lower()
+                _override = (getattr(node, "wsrfc_override", "") or "").strip()
+                if _scheme == "ws" and not _override:
+                    return json.dumps({"error":
+                        "WebSocket-RFC endpoint is plain HTTP (scheme=ws) "
+                        "but saprfclib.connect_ws is TLS-only — set "
+                        "wsrfc_override to a wss:// URL on an alternate "
+                        "ICM port (via the detail panel's 'Set Override' "
+                        "button), or use SXPG / SOAP-RFC instead.  See "
+                        "issue #305 PR 5d."})
                 return json.dumps({"error":
                     "No WebSocket-RFC route to this node — the target "
                     "needs a confirmed /sap/bc/rfc endpoint (scanner "
