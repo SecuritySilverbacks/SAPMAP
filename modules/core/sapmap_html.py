@@ -1437,6 +1437,7 @@ body {
       <div class="ctx-item" data-action="rfc_system_info">&#128225; RFC System Info</div>
       <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
+      <div class="ctx-item" data-action="check_wsrfc" title="NON-DESTRUCTIVE.  Pre-auth WebSocket-RFC endpoint probe (issue #305).  Sends one HTTP GET with the Upgrade: websocket headers to /sap/bc/rfc on every ICM HTTP/HTTPS port labelled on this node (TLS-autodetected per port).  HTTP 101 Switching Protocols + crypto-valid Sec-WebSocket-Accept per RFC 6455 = wsRFC available.  No credentials sent; ABAP authentication happens inside the WS stream (not at HTTP layer).  Capability floor: SAP_BASIS 754 SP0 + SAP_KERNEL 777 PL0 (ABAP Platform 1909, per SAP KBA 3333728).">&#128225; Check WebSocket RFC Endpoint</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
       <div class="ctx-item" data-action="check_ms">&#128270; CVE-2020-6207 — Check MS Betrusted (10KBlaze)</div>
       <div class="ctx-item" data-action="check_cve_58240">&#128270; CVE-2026-58240 — Check MS ASCS_GW rogue reg.</div>
@@ -1644,6 +1645,7 @@ body {
       <div class="ctx-item" data-action="set_snc_name">&#128272; Add SNC Name</div>
       <div class="ctx-item" data-action="use_pse_as_snc" title="Use this box's looted SAPSYS.pse as our SNC client identity (#137). Only shown when a PSE from this node is in the wallet.">&#128273; Use this PSE as SNC identity</div>
       <div class="ctx-item" data-action="set_telnet_override">&#128279; Set Telnet Endpoint (SSH tunnel)</div>
+      <div class="ctx-item" data-action="set_wsrfc_override" title="Set a per-node WebSocket-RFC endpoint override.  Bare path (e.g. /other/rfc) replaces the default /sap/bc/rfc.  A full URL (wss://proxy:443/alt) overrides host, port AND path — useful for reverse-proxy or BTP routing.  Empty or '-' clears.">&#128279; Set WSRFC URL Override</div>
     </div>
   </div>
   <div class="ctx-sep"></div>
@@ -1671,6 +1673,7 @@ body {
   <div class="ctx-item" id="map-ctx-check-all-cve-58240" data-action="map_check_all_cve_58240">&#128272; CVE-2026-58240 — Check All MS ASCS_GW rogue reg.</div>
   <div class="ctx-item" id="map-ctx-check-all-router-info" data-action="map_check_all_router_info">&#128272; Check All SAProuter Info Leak</div>
   <div class="ctx-item" id="map-ctx-check-all-snc" data-action="map_check_all_snc">&#128274; Check All SNC Posture</div>
+  <div class="ctx-item" id="map-ctx-check-all-wsrfc" data-action="map_check_all_wsrfc" title="Pre-auth sweep: probe every SAP node on the map for a WebSocket-RFC endpoint at /sap/bc/rfc.  One TLS+HTTP Upgrade handshake per ICM port per node — no credentials sent, no state written on the target.  Capability floor: ABAP Platform 1909 (SAP KBA 3333728).">&#128225; Check All WebSocket RFC Endpoints</div>
   <div class="ctx-item" data-action="map_attack_coverage">&#9876;&#65039; ATT&amp;CK Coverage Matrix</div>
   <div class="ctx-item" data-action="map_analyze_chains">&#128279; Analyze Trust Chains</div>
   <div class="ctx-item" data-action="map_lock_whitelist" title="Edit the auto-lock whitelist — hosts matching a pattern are auto-locked on discovery and excluded from scanning (issue #85).">&#128274; Auto-Lock Whitelist&hellip;</div>
@@ -2825,6 +2828,24 @@ body {
     <div class="form-actions">
       <button class="btn btn-primary" onclick="saveSncName()">Save</button>
       <button class="btn" onclick="closeModal('snc-name-modal')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- Set WebSocket-RFC Endpoint Override Modal (issue #305) -->
+<div class="modal-overlay" id="wsrfc-override-modal">
+  <div class="modal" onkeydown="if(event.key==='Enter'){event.preventDefault();saveWsrfcOverride();}">
+    <h3>&#128279; Set WSRFC URL Override</h3>
+    <div id="wsrfc-override-system-info" style="font-size:12px;color:#8b949e;margin-bottom:12px"></div>
+    <div class="form-row">
+      <label>Endpoint</label>
+      <input type="text" id="wsrfc-override-input" placeholder="/sap/bc/rfc  or  wss://proxy.example:443/alt" style="width:100%">
+      <span style="font-size:10px;color:#484f58;margin-top:2px;display:block">Default <code>/sap/bc/rfc</code> on the known ICM ports.  A bare path replaces the path only.  A full URL (ws[s]://host:port/path) overrides host, port and path.  Leave empty or type <code>-</code> to clear.</span>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" onclick="saveWsrfcOverride()">Save</button>
+      <button class="btn" onclick="closeModal('wsrfc-override-modal')">Cancel</button>
     </div>
   </div>
 </div>
@@ -7541,6 +7562,16 @@ function showCtxMenu(e, sid) {
     Object.entries(i.ports || {}).some(
       ([p,s]) => s === 'dispatcher' || (p >= 3200 && p <= 3299)));
 
+  // WebSocket RFC (issue #305) — the probe targets the ICM HTTP/HTTPS
+  // ports (any port labelled icm_http, icm_https, wd_http, wd_https,
+  // java_http, java_https).  Gate Check WSRFC on at least one such port
+  // existing on the node; otherwise the probe has nothing to try.
+  const hasIcmHttpOrHttps = n && (n.instances || []).some(i =>
+    Object.values(i.ports || {}).some(s =>
+      s === 'icm_http' || s === 'icm_https' ||
+      s === 'wd_http' || s === 'wd_https' ||
+      s === 'java_http' || s === 'java_https'));
+
   // #137 PR2 — SNC client identity.  "Use this PSE as SNC identity"
   // only makes sense when this node's looted PSE is already in the
   // wallet (populated by the forge chain).  The wallet IS authoritative
@@ -7567,6 +7598,8 @@ function showCtxMenu(e, sid) {
     'check_ms':         isAbapStack || isJavaStack,
     'check_cve_31324':       isJavaStack,             // Java-only vulnerability
     'check_cve_42884':       isJavaStack,             // Java-only (EP PCM admin WS)
+    'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
+    'set_wsrfc_override':    true,                    // operator config — always offer
     'check_cve_58240':       isAbapStack,             // MS ASCS_GW rogue reg. (ABAP/dual-stack MS)
     'exploit_cve_58240_register':   hasCve58240Check,      // need check to have flagged opcodes present
     'exploit_cve_58240_unregister': hasCve58240Registered, // only after we've actually registered
@@ -7898,6 +7931,7 @@ function showCtxMenu(e, sid) {
         : 'Requires a vulnerable MS (betrusted) or gateway'),
     'check_cve_31324':       'Only applicable to Java / double-stack systems',
     'check_cve_42884':       'Only applicable to Java / double-stack systems (Enterprise Portal PCM admin WS)',
+    'check_wsrfc':           'No ICM HTTP/HTTPS port labelled on this node — WebSocket RFC rides the ICM, so the probe has no candidate port.',
     'check_cve_58240':       'Only applicable to ABAP / double-stack systems (MS is an ABAP kernel component)',
     'exploit_cve_58240_register':   'Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — need a target where the opcode family is recognised',
     'exploit_cve_58240_unregister': 'Nothing to clean up — no rogue ASCS gateway has been registered from this session',
@@ -8176,6 +8210,12 @@ function showCtxMenu(e, sid) {
     'check_router_info': !isSaprouter,
     // MS text/dump info leak — hide on SAProuters (no MS at all)
     'check_ms_info_leak': isSaprouter,
+    // WebSocket RFC — rides the ICM, so SAProuters (no ICM at all) have
+    // nothing to probe; Web Dispatchers can serve wsRFC when configured
+    // as an ICM-fronted hop, so stay visible there and let the enable
+    // rule do the gating (presence of an icm_http/https port).
+    'check_wsrfc':       isSaprouter,
+    'set_wsrfc_override': isSaprouter,
     // Items that don't apply to a standalone Web Dispatcher (no
     // message server, no JCo destinations, no SecStore): hide them
     // outright on pure-WD nodes so the menu stays tidy.
@@ -8316,7 +8356,8 @@ function showCtxMenu(e, sid) {
     const NON_NW_IRRELEVANT_ACTIONS = [
       // discovery / scanning probes for surfaces a DB host doesn't have
       'check_ms', 'check_ms_info_leak',
-      'check_cve_22536', 'check_snc', 'router_scan', 'tms_discover',
+      'check_cve_22536', 'check_snc', 'check_wsrfc', 'set_wsrfc_override',
+      'router_scan', 'tms_discover',
       // gateway / message-server / ABAP / Java user-creation + exploits
       'set_gw_source_ip', 'create_user_gw', 'create_user_java',
       'create_user_dpmon_sapstar', 'betrusted',
@@ -11248,6 +11289,8 @@ async function ctxAction(action) {
       break;
     case 'check_snc':
       await api('POST', `node/${sid}/check_snc`); break;
+    case 'check_wsrfc':
+      await api('POST', `node/${sid}/check_wsrfc`); break;
     case 'router_scan': showRouterScanModal(sid); break;
     case 'enum_clients':
       await api('POST', `node/${sid}/enum_clients`); break;
@@ -11266,6 +11309,7 @@ async function ctxAction(action) {
       break;
     case 'set_saprouter': showSaprouterModal(sid); break;
     case 'set_snc_name': showSncNameModal(sid); break;
+    case 'set_wsrfc_override': showWsrfcOverrideModal(sid); break;
     case 'use_pse_as_snc': useLootedPseAsSncIdentity(sid); break;
     case 'harvest_scc': {
       const nh = (mapState.nodes || {})[sid];
@@ -12774,6 +12818,59 @@ function showDetails(sid, opts) {
         body +
         '<div style="margin-top:6px"><button class="btn" style="font-size:11px;padding:3px 10px" ' +
         'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_snc\');showToast(\'SNC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe SNC</button></div>' +
+        '</div>';
+    })()}
+    ${(() => {
+      // WebSocket RFC posture (issue #305) — same panel style as SNC.
+      if (!n.wsrfc_checked) return '';
+      const sid = n.sid;
+      const info = n.wsrfc_info || {};
+      const cls = info.classification || '';
+      const url = info.endpoint_url || '';
+      const scheme = info.scheme || '';
+      const CLASS_LABEL = {
+        'confirmed_wsrfc':         (scheme === 'wss' ? 'Reachable over TLS (wss)'
+                                    : scheme === 'ws'  ? 'Reachable, plain HTTP (ws — not TLS)'
+                                    : 'Reachable'),
+        'upgrade_invalid_accept':  'Impostor WS (invalid Accept hash)',
+        'endpoint_disabled':       'Endpoint disabled on ICM',
+        'upgrade_denied':          'ICM refused WS upgrade',
+        'non_sap':                 'Not a wsRFC response',
+        'no_icm_ports':            'No ICM HTTP/HTTPS port on this node',
+        'no_probe':                'Probe did not run',
+        'error':                   'Probe error',
+      };
+      const CLASS_COLOR = {
+        'confirmed_wsrfc':         scheme === 'wss' ? '#3fb950' : '#d29922',
+        'upgrade_invalid_accept':  '#f85149',
+        'upgrade_denied':          '#d29922',
+      };
+      const posture_label = CLASS_LABEL[cls] || cls || 'unchecked';
+      const posture_color = CLASS_COLOR[cls] || '#8b949e';
+      const overrideRow = n.wsrfc_override
+        ? '<div class="detail-row"><span class="detail-key" title="Operator-pinned wsRFC endpoint override. Replaces the default /sap/bc/rfc path (or host:port for a full URL).">Override</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#58a6ff">' + escHtml(n.wsrfc_override) + '</span></div>'
+        : '';
+      const urlRow = url
+        ? '<div class="detail-row"><span class="detail-key" title="Confirmed WebSocket-RFC endpoint URL (HTTP 101 + crypto-valid Sec-WebSocket-Accept).">Endpoint</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#58a6ff">' + escHtml(url) + '</span></div>'
+        : '';
+      const tlsRow = (info.tls_version && info.cipher)
+        ? '<div class="detail-row"><span class="detail-key">TLS</span><span class="detail-val" style="font-family:monospace;font-size:11px">' + escHtml(info.tls_version) + ' · ' + escHtml(info.cipher) + '</span></div>'
+        : '';
+      const candRow = info.candidates_tried
+        ? '<div class="detail-row"><span class="detail-key">Ports probed</span><span class="detail-val">' + escHtml(String(info.candidates_tried)) + '</span></div>'
+        : '';
+      const title = cls === 'confirmed_wsrfc'
+        ? '&#128225; WebSocket RFC: reachable'
+        : '&#128225; WebSocket RFC: ' + posture_label.toLowerCase();
+      const color = posture_color;
+      return '<div class="detail-section">' +
+        '<h4 style="color:' + color + '">' + title + '</h4>' +
+        '<div class="detail-row"><span class="detail-key" title="WebSocket RFC posture classifier verdict (SAPMAP issue #305). See the WebSocket-RFC wiki page for operator action per verdict.">WSRFC posture</span><span class="detail-val" style="color:' + color + '">' + escHtml(posture_label) + '</span></div>' +
+        urlRow + tlsRow + overrideRow + candRow +
+        '<div style="margin-top:6px"><button class="btn" style="font-size:11px;padding:3px 10px" ' +
+        'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_wsrfc\');showToast(\'WSRFC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe WSRFC</button>' +
+        ' <button class="btn" style="font-size:11px;padding:3px 10px" ' +
+        'onclick="showWsrfcOverrideModal(\'' + escJsq(sid) + '\')">Set Override&hellip;</button></div>' +
         '</div>';
     })()}
     ${(() => {
@@ -17259,6 +17356,22 @@ async function saveSncName() {
   startPolling();
 }
 
+function showWsrfcOverrideModal(sid) {
+  const n = (mapState.nodes || {})[sid];
+  document.getElementById('wsrfc-override-system-info').textContent =
+    sid + (n && n.wsrfc_override ? ' (current: ' + n.wsrfc_override + ')' : ' (no override — using /sap/bc/rfc)');
+  document.getElementById('wsrfc-override-input').value = (n && n.wsrfc_override) || '';
+  document.getElementById('wsrfc-override-modal').classList.add('visible');
+  document.getElementById('wsrfc-override-input').focus();
+}
+
+async function saveWsrfcOverride() {
+  const val = document.getElementById('wsrfc-override-input').value.trim();
+  await api('POST', `node/${selectedNodeSid}/set_wsrfc_override`, { wsrfc_override: val });
+  closeModal('wsrfc-override-modal');
+  startPolling();
+}
+
 
 // ---------------------------------------------------------------------
 // Issue #68 — DIAG logon-banner secret scan.
@@ -20561,6 +20674,32 @@ async function checkAllMsInfoDisclosure() {
               `Vulnerable nodes get their raw dumps written to loot/msinfo/ and a HIGH finding raised. ` +
               `Read-only.`))
     await api('POST', 'actions/check_all_ms_info_disclosure');
+  startPolling();
+}
+
+async function checkAllWsrfc() {
+  // Pre-auth WebSocket-RFC endpoint sweep (issue #305).  One HTTP
+  // Upgrade handshake per ICM HTTP/HTTPS port per eligible node — no
+  // credentials, no state mutation outside node.wsrfc_info.  SAProuters
+  // skipped (no ICM to probe).
+  const nodes = Object.values(mapState.nodes || {});
+  const eligible = nodes.filter(n => {
+    const t = (n.system_type || '').toUpperCase();
+    if (t.indexOf('SAPROUTER') !== -1) return false;
+    return (n.instances || []).some(i =>
+      Object.values(i.ports || {}).some(s =>
+        s === 'icm_http' || s === 'icm_https' ||
+        s === 'wd_http' || s === 'wd_https' ||
+        s === 'java_http' || s === 'java_https'));
+  });
+  if (eligible.length < 1) {
+    alert('No nodes with an ICM HTTP/HTTPS port to probe for WebSocket RFC.');
+    return;
+  }
+  if (confirm(`Check WebSocket-RFC endpoint on ${eligible.length} node(s)?\n\n` +
+              `Sends one Upgrade: websocket GET to /sap/bc/rfc per ICM port.\n` +
+              `Pre-auth, no credentials, no state written on the target.`))
+    await api('POST', 'actions/check_all_wsrfc');
   startPolling();
 }
 
@@ -24009,6 +24148,17 @@ function showMapCtxMenu(e) {
       Object.entries(i.ports || {}).some(([p, s]) => s === 'dispatcher' || (p >= 3200 && p <= 3299)));
   });
   document.getElementById('map-ctx-check-all-snc').style.display        = hasAnySncTarget    ? '' : 'none';
+  // WebSocket RFC — applies to any non-SAProuter node with an ICM
+  // HTTP/HTTPS port (wd_http/https or java_http/https count too).
+  const hasAnyWsrfcTarget = nodes.some(n => {
+    if ((n.system_type || '').toUpperCase().indexOf('SAPROUTER') !== -1) return false;
+    return (n.instances || []).some(i =>
+      Object.values(i.ports || {}).some(s =>
+        s === 'icm_http' || s === 'icm_https' ||
+        s === 'wd_http' || s === 'wd_https' ||
+        s === 'java_http' || s === 'java_https'));
+  });
+  document.getElementById('map-ctx-check-all-wsrfc').style.display      = hasAnyWsrfcTarget  ? '' : 'none';
 
   menu.classList.add('visible');
   let mx = e.clientX, my = e.clientY;
@@ -24043,6 +24193,7 @@ document.getElementById('map-ctx-menu').addEventListener('click', function(e) {
     case 'map_check_all_cve_58240': checkAllCve58240(); break;
     case 'map_check_all_router_info': checkAllRouterInfo(); break;
     case 'map_check_all_snc': checkAllSnc(); break;
+    case 'map_check_all_wsrfc': checkAllWsrfc(); break;
     case 'map_attack_coverage': showAttackCoverage(); break;
     case 'map_analyze_chains': analyzeChains(); break;
     case 'map_lock_whitelist': showLockWhitelistModal(); break;

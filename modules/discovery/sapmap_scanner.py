@@ -7442,8 +7442,10 @@ def discover_systems(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RAN
             # WebSocket RFC detection (issue #305) — probe /sap/bc/rfc on
             # each node's ICM HTTP/HTTPS ports.  Runs post-node-build so
             # the InstanceInfo.ports labels are populated.  Pre-auth, read-
-            # only, TLS-autodetected.
+            # only, TLS-autodetected.  SAProuters have no ICM; skip them.
             for node in host_nodes:
+                if (node.system_type or "").upper() == "SAPROUTER":
+                    continue
                 try:
                     check_wsrfc_endpoint(node, timeout=min(timeout, 5.0),
                                          saprouter=node.saprouter,
