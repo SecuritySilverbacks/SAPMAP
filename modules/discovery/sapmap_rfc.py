@@ -639,7 +639,7 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
 
 
 def _get_connection(node: SAPNode, creds: Credentials = None,
-                     host_override: str = ""):
+                     host_override: str = "", *, prefer: str = ""):
     """Create an RFC connection to a node using credentials.
 
     `host_override` — when non-empty, use this host instead of
@@ -648,6 +648,20 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
     from the discovered node IP (e.g. destination points at an
     internal address the source can reach; discovery found a
     different NAT-ed IP).
+
+    `prefer` — transport-selection hint (issue #305 PR 5b).  Distinct
+    from ``execute_os_command``'s CHANNEL-layer ``prefer``:
+
+      * ``""`` (default) — wsRFC wins when available (current behavior,
+        wire-compatible with every pre-PR-5b caller).
+      * ``"snc"`` — operator forces SNC + classic CPIC even when a
+        wsRFC endpoint was detected.  For engagements where the
+        operator looted a PSE on purpose and wants to USE SNC's trust
+        boundary (not the wsRFC WSS one).
+      * ``"wsrfc"`` — operator hard-requires wsRFC.  Raises
+        ``RuntimeError`` if the node has no wsRFC endpoint (prevents
+        a silent fall-through to CPIC when the operator explicitly
+        asked for wsRFC).
 
     Returns an RFCConnection (context manager) from the active backend.
     """
@@ -747,7 +761,7 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
     # fall-through — so that siblings (``rfc_check_credentials``,
     # ``rfc_replay_ticket``, …) can make the identical decision without
     # duplicating the logic.
-    route, payload = _wsrfc_resolve_route(node)
+    route, payload = _wsrfc_resolve_route(node, prefer=prefer)
     if route == "wsrfc":
         # SNC + wsRFC: saprfclib says "wshost takes precedence".  Warn
         # so the SNC posture classifier isn't silently misled.
@@ -785,6 +799,13 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
               f"but authenticated wsRFC cannot tunnel through SAProuter "
               f"(saprfclib wants HTTP CONNECT, not NI_ROUTE) — falling "
               f"back to classic CPIC through the router")
+    elif route == "snc_override":
+        # Operator-forced SNC + classic CPIC via prefer="snc" (PR 5b).
+        # Classic-CPIC path carries both SNC and SAProuter intact —
+        # which is a supported combo on the NW RFC SDK.
+        print(f"[*] {node.sid}: WSRFC endpoint available but operator "
+              f"prefer='snc' — using SNC+CPIC transport (looted-PSE "
+              f"posture) instead of wsRFC")
     elif route == "error":
         raise RuntimeError(f"{node.sid}: {payload}")
     # else "legacy" — no wsRFC configured, classic CPIC path fires below.
@@ -1423,6 +1444,7 @@ def rfc_check_credentials(host: str, sysnr: str, client: str,
                           saprouter: str = "", snc_partnername: str = "",
                           wsrfc_endpoint: str = "",
                           wsrfc_tls_verify: bool = True,
+                          prefer: str = "",
                           timeout=None) -> tuple:
     """Validate a single credential via an RFC logon and return a
     structured ``(code, detail)`` in the RFC_CHECK_* vocabulary.
@@ -1500,6 +1522,15 @@ def rfc_check_credentials(host: str, sysnr: str, client: str,
     wsrfc_params = _parse_wsrfc_endpoint(wsrfc_endpoint,
                                           tls_verify=wsrfc_tls_verify,
                                           default_host=host, default_port=443)
+    # PR 5b: operator-forced transport.  prefer="snc" skips the wsRFC
+    # branch so the SNC path lands even when a wsrfc_endpoint was
+    # passed (unusual but possible — e.g. a spray classifier that
+    # discovered both).  prefer="wsrfc" with no endpoint is an error.
+    if prefer == "snc":
+        wsrfc_params = {}
+    elif prefer == "wsrfc" and not wsrfc_params:
+        return (RFC_CHECK_ERROR,
+                "prefer='wsrfc' but no wsrfc_endpoint supplied")
     if wsrfc_params:
         for k in list(params):
             if k.startswith("snc_"):
@@ -7395,7 +7426,8 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
 def execute_remote_command(node: SAPNode, destination: str,
                            command: str, params: str,
                            creds: Credentials = None,
-                           long_params=None) -> dict:
+                           long_params=None, *,
+                           prefer: str = "") -> dict:
     """Execute an OS command on a remote system via SXPG_STEP_XPG_START.
 
     Uses an existing TCP/IP destination (sapxpg) to run a command on the
@@ -7413,6 +7445,8 @@ def execute_remote_command(node: SAPNode, destination: str,
             uses ("python3" + "-c" + 800-char hex chunk).  If None (the
             default), legacy auto-route kicks in: PARAMS gets params if
             short, LONG_PARAMS gets params if long.
+        prefer: transport-selection hint passed to `_get_connection`
+            (issue #305 PR 5b).  "" (default), "snc", or "wsrfc".
 
     Returns dict with: success, output (list of lines), error
     """
@@ -7444,7 +7478,7 @@ def execute_remote_command(node: SAPNode, destination: str,
     )
 
     try:
-        with _get_connection(node, creds) as conn:
+        with _get_connection(node, creds, prefer=prefer) as conn:
             try:
                 # MXROW raises RFC_INVALID_PARAMETER on older SAP kernels
                 # (e.g. Basis 7.0x / Windows 2008 R2); default is 2 rows so
@@ -7493,7 +7527,8 @@ def execute_remote_command(node: SAPNode, destination: str,
 
 def execute_local_command(node: SAPNode, command: str, params: str,
                           creds: Credentials = None,
-                          long_params=None) -> dict:
+                          long_params=None, *,
+                          prefer: str = "") -> dict:
     """Execute an OS command on the node itself via SXPG_STEP_XPG_START.
 
     Creates a self-referencing TCP/IP destination (pointing to localhost)
@@ -7510,6 +7545,9 @@ def execute_local_command(node: SAPNode, command: str, params: str,
             upload pipeline where PARAMS="-c" and the script lives in
             LONG_PARAMS.  When None (default), legacy single-source
             auto-route applies.
+        prefer: transport-selection hint passed to `_get_connection`
+            (issue #305 PR 5b).  "" (default), "snc", or "wsrfc".
+            Forwarded verbatim to execute_remote_command.
 
     Returns dict with: success, output (list of lines), error
     """
@@ -7525,7 +7563,7 @@ def execute_local_command(node: SAPNode, command: str, params: str,
         try:
             return execute_remote_command(
                 node, dest_name, command, params, creds,
-                long_params=long_params)
+                long_params=long_params, prefer=prefer)
         except Exception:
             # Cache could be stale (operator deleted dest, etc.);
             # fall through to full discovery.
@@ -7585,7 +7623,7 @@ def execute_local_command(node: SAPNode, command: str, params: str,
     # already exists, we can reuse it instead of failing.
     dest_name = None
     try:
-        with _get_connection(node, creds) as conn:
+        with _get_connection(node, creds, prefer=prefer) as conn:
             try:
                 table_result = conn.call(
                     "RFC_READ_TABLE",
@@ -7713,5 +7751,5 @@ def execute_local_command(node: SAPNode, command: str, params: str,
         pass
 
     # Execute command via the destination
-    return execute_remote_command(node, dest_name, command, params, creds,
+    return execute_remote_command(node, dest_name, command, params, creds, prefer=prefer,
                                   long_params=long_params)
