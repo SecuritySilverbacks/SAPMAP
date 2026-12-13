@@ -90,6 +90,7 @@ No build step, no linting config, no pre-commit hooks.
 - **`modules/protocols/sap_rsec_cipher.py`** — SAP RSECCipher with proprietary DES S-boxes
 - **`modules/protocols/sap_saprouter.py`** — SAProuter NI_ROUTE tunnel; transparently wraps all RFC/scan/exploit operations
 - **`modules/protocols/sap_rfc_system_info.py`** — Unauthenticated probing via three methods: V6 single-packet, V2 error-leak, Chipik-style
+- **`modules/protocols/sap_wsrfc_probe.py`** — Pre-auth WebSocket-RFC endpoint fingerprint (issue #305). Pure-stdlib (`socket` + `ssl` + `hashlib` + `base64`) WS Upgrade probe at `/sap/bc/rfc`; classifies into `confirmed_wsrfc` (HTTP 101 + crypto-valid `Sec-WebSocket-Accept` per RFC 6455) / `endpoint_disabled` / `upgrade_denied` / `non_sap` / `error`. TLS-autodetected per port. Authenticated wsRFC calls delegate to `saprfclib` (which has native `wshost` / `wsport` / `ws_path` support since 0.2.0) via the existing `modules/protocols/sap_rfc_pure.py` adapter — no new client code required.
 
 ### Module Path Registration
 
