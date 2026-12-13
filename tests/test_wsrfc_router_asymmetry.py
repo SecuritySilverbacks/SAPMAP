@@ -312,19 +312,151 @@ def test_sapnode_round_trip_preserves_via_saprouter_keys():
 
 def test_sapnode_legacy_sapmap_load_without_via_saprouter():
     """A .sapmap file saved before PR 5 (no via_saprouter key) loads
-    without issue and the gate predicate defaults to falsy."""
-    n = SAPNode(sid="S4H", ip="10.0.0.1")
-    n.wsrfc_available = True
-    # Simulate a pre-PR-5 wsrfc_info with no via_saprouter key.
-    n.wsrfc_info = {
-        "host": "10.0.0.1",
-        "port": 8000,
-        "path": "/sap/bc/rfc",
-        "scheme": "wss",
+    through ``SAPNode.from_dict`` without issue AND the gate predicate
+    defaults to falsy — this is the actual on-disk regression surface."""
+    legacy_dict = {
+        "sid": "S4H",
+        "ip": "10.0.0.1",
+        "wsrfc_available": True,
+        "wsrfc_checked": True,
+        # Pre-PR-5 wsrfc_info: no via_saprouter / saprouter_prefix keys.
+        "wsrfc_info": {
+            "host": "10.0.0.1",
+            "port": 8000,
+            "path": "/sap/bc/rfc",
+            "scheme": "wss",
+            "classification": "confirmed_wsrfc",
+            "endpoint_url": "wss://10.0.0.1:8000/sap/bc/rfc",
+        },
     }
-    n.saprouter = ""
+    n = SAPNode.from_dict(legacy_dict)
+    assert n.wsrfc_info.get("via_saprouter") is None  # not coerced
     route, _ = sapmap_rfc._wsrfc_resolve_route(n)
     assert route == sapmap_rfc.WSRFC_ROUTE_WSRFC  # unchanged behaviour
+
+
+# ---------------------------------------------------------------------------
+# SNC + via_saprouter fallback — SNC params must survive the fallback
+# ---------------------------------------------------------------------------
+
+def test_get_connection_cpic_fallback_preserves_snc_params(monkeypatch):
+    """On the via_saprouter → CPIC fallback route, SNC params MUST
+    survive (the SNC-strip code lives inside the route=='wsrfc' branch
+    specifically because SNC + classic CPIC is a supported combo).
+    A regression that lifted the strip out of that branch would
+    silently drop SNC and fall back to plain CPIC."""
+    n = _mk_node(via_saprouter=True,
+                 saprouter_prefix="/H/router/S/3299/H/",
+                 node_saprouter="/H/router/S/3299/H/")
+    n.snc_partnername = "p/secude:CN=S4H"
+
+    _CapturingFakeRFCConn.last_kwargs = {}
+    monkeypatch.setattr(sapmap_rfc, "_get_rfc_backend",
+                        lambda: _CapturingFakeRFCConn)
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
+                        lambda: _CapturingFakeRFCConn)
+    monkeypatch.setattr(sapmap_rfc, "_snc_params_for",
+                        lambda _n: {"snc_mode": "1", "snc_qop": "9",
+                                    "snc_lib": "/opt/cryptolib",
+                                    "snc_myname": "p/secude:CN=client",
+                                    "snc_partnername": "p/secude:CN=S4H"})
+
+    sapmap_rfc._get_connection(n, Credentials(username="x", password="y"))
+    captured = _CapturingFakeRFCConn.last_kwargs
+    # SNC + SAProuter + CPIC is the supported combo: all three survive.
+    assert captured.get("snc_partnername") == "p/secude:CN=S4H"
+    assert captured.get("snc_mode") == "1"
+    assert captured.get("saprouter") == "/H/router/S/3299/H/"
+    # wsRFC kwargs MUST NOT appear — we're on the CPIC fallback branch.
+    assert "wshost" not in captured
+    assert "ws_path" not in captured
+
+
+# ---------------------------------------------------------------------------
+# Whitespace-only node.saprouter is as useless as empty — strip-match symmetry
+# ---------------------------------------------------------------------------
+
+def test_resolve_route_whitespace_only_saprouter_is_rejected_as_empty():
+    """A whitespace-only ``node.saprouter`` is as useless as an empty
+    one — the via_router fallback must fail-closed the same way (sibling
+    predicate ``has_override`` already strips)."""
+    n = _mk_node(via_saprouter=True,
+                 saprouter_prefix="/H/router/S/3299/H/",
+                 node_saprouter="   ")
+    route, reason = sapmap_rfc._wsrfc_resolve_route(n)
+    assert route == sapmap_rfc.WSRFC_ROUTE_ERROR
+    assert "saprouter" in reason.lower()
+
+
+# ---------------------------------------------------------------------------
+# Dispatcher half of the asymmetry: find_wsrfc_route_for_node
+# ---------------------------------------------------------------------------
+
+def test_find_wsrfc_route_for_node_returns_none_when_via_saprouter(monkeypatch):
+    """PR 5a dispatcher-side guard: when the scanner reached wsRFC only
+    through a SAProuter tunnel AND the operator didn't pin a public
+    endpoint via wsrfc_override, ``find_wsrfc_route_for_node`` returns
+    None so the dispatch ladder (execute_os_command) falls through to
+    CPIC+SAProuter instead of handing back a route that would silently
+    bypass the router via _wsrfc_route_override."""
+    import sapmap_gui  # lazy — avoid circular import at module load
+    n = _mk_node(via_saprouter=True,
+                 saprouter_prefix="/H/router/S/3299/H/",
+                 node_saprouter="/H/router/S/3299/H/")
+    # Add a verified credential so the "no viable cred" short-circuit
+    # doesn't fire — we want to prove the via_saprouter guard, not the
+    # credential check.
+    c = Credentials(username="SAPMAP00", password="x", client="001",
+                     instance_nr="00")
+    c.verified = True
+    n.credentials = [c]
+
+    state = type("_S", (), {})()
+    route = sapmap_gui.find_wsrfc_route_for_node(state, n)
+    assert route is None, (
+        "find_wsrfc_route_for_node handed back a wsRFC route for a "
+        "tunnel-scanned target — the dispatch ladder will stamp a "
+        "transient wsrfc_override, short-circuit the has_override "
+        "guard in _wsrfc_resolve_route, and attempt a direct dial "
+        "that bypasses SAProuter."
+    )
+
+
+def test_find_wsrfc_route_for_node_returns_route_when_override_present(monkeypatch):
+    """Dispatcher-side guard honours wsrfc_override exactly like the
+    seam: an operator who vouched for a public endpoint still gets a
+    route back from the dispatcher."""
+    import sapmap_gui
+    n = _mk_node(via_saprouter=True,
+                 saprouter_prefix="/H/router/S/3299/H/",
+                 node_saprouter="/H/router/S/3299/H/",
+                 wsrfc_override="wss://proxy.example:443/sap/bc/rfc")
+    c = Credentials(username="SAPMAP00", password="x", client="001",
+                     instance_nr="00")
+    c.verified = True
+    n.credentials = [c]
+
+    state = type("_S", (), {})()
+    route = sapmap_gui.find_wsrfc_route_for_node(state, n)
+    assert route is not None
+    assert route["host"] == "proxy.example"
+
+
+def test_find_wsrfc_route_for_node_returns_route_on_direct_scan(monkeypatch):
+    """Back-compat: a direct-scanned target (via_saprouter=False) gets
+    a dispatch-ladder route exactly as PR 3 shipped."""
+    import sapmap_gui
+    n = _mk_node(via_saprouter=False)
+    c = Credentials(username="SAPMAP00", password="x", client="001",
+                     instance_nr="00")
+    c.verified = True
+    n.credentials = [c]
+
+    state = type("_S", (), {})()
+    route = sapmap_gui.find_wsrfc_route_for_node(state, n)
+    assert route is not None
+    assert route["host"] == "10.0.0.1"
+    assert route["path"] == "/sap/bc/rfc"
 
 
 # ---------------------------------------------------------------------------

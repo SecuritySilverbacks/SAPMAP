@@ -622,7 +622,9 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
     via_router = bool(wsrfc_info.get("via_saprouter"))
     has_override = bool((getattr(node, "wsrfc_override", "") or "").strip())
     if via_router and prefer != "wsrfc" and not has_override:
-        if getattr(node, "saprouter", ""):
+        # Strip-match for symmetry with has_override — a whitespace-only
+        # saprouter is as useless as an empty one.
+        if (getattr(node, "saprouter", "") or "").strip():
             return (WSRFC_ROUTE_CPIC_FALLBACK_VIA_ROUTER, {})
         # Tagged via_saprouter but no saprouter on the node — fail-closed
         # rather than attempting the futile direct dial.  Common cause:
