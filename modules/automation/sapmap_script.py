@@ -27,6 +27,8 @@ Supported actions:
     add_system, set_credentials, scan, standard_scan, deep_scan,
     rfc_system_info, check_default_creds, check_snc, enum_clients,
     client_roles,
+    # WebSocket RFC (issue #305) — pre-auth transport detection
+    check_wsrfc, check_all_wsrfc, set_wsrfc_override,
     # ABAP vuln checks + exploitation
     check_gw, check_ms, check_cve_6287, betrusted, betrusted_chain,
     create_user, create_user_via_rfc, retrieve_rfcs, test_rfcs,
@@ -351,6 +353,23 @@ def _map_step(step: dict) -> tuple:
 
     if action == "check_all_cve_42884":
         return ("POST", "/api/actions/check_all_cve_42884", {}, True)
+
+    if action == "check_wsrfc":
+        # Non-destructive WebSocket-RFC endpoint probe (issue #305).
+        # One HTTP Upgrade handshake per ICM HTTP/HTTPS port on the node,
+        # TLS-autodetected.  No credentials sent.
+        return ("POST", f"/api/node/{target}/check_wsrfc", {}, True)
+
+    if action == "check_all_wsrfc":
+        return ("POST", "/api/actions/check_all_wsrfc", {}, True)
+
+    if action == "set_wsrfc_override":
+        # Operator-pinned per-node wsRFC endpoint override.  Accepts a
+        # bare path ('/other/rfc') or a full URL ('wss://proxy:443/alt').
+        # An empty value or '-' clears.
+        return ("POST", f"/api/node/{target}/set_wsrfc_override", {
+            "wsrfc_override": step.get("wsrfc_override", ""),
+        }, True)
 
     if action == "java_secstore":
         return ("POST", f"/api/node/{target}/java_secstore", {}, True)
@@ -1587,6 +1606,9 @@ _ACTION_LABELS = {
     "check_ms":               "Checking MS Betrusted",
     "check_cve_31324":        "Checking CVE-2025-31324",
     "check_cve_42884":        "Checking CVE-2025-42884",
+    "check_wsrfc":            "Checking WebSocket RFC endpoint",
+    "check_all_wsrfc":        "Sweeping WebSocket RFC endpoints",
+    "set_wsrfc_override":     "Setting WSRFC URL override",
     "check_cve_6287":         "Checking CVE-2020-6287",
     "check_all_cve_31324":    "Sweeping CVE-2025-31324",
     "check_all_cve_42884":    "Sweeping CVE-2025-42884",
