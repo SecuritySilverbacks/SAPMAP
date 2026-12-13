@@ -18755,15 +18755,26 @@ function showTerminalModal(sid) {
   // Enabled when the target has a confirmed wsRFC endpoint AND a
   // verified ABAP credential (same contract as find_wsrfc_route_for_node
   // on the backend).
-  const hasWsrfc = !!(n && (n.wsrfc_available || (n.wsrfc_override || '').trim()));
+  //
+  // PR 5d: mirror the backend plain-HTTP guard — saprfclib.connect_ws is
+  // TLS-only, so a scheme=ws endpoint without a wss:// override is NOT
+  // a viable route even though wsrfc_available=True.  Disable with a
+  // specific reason so the operator sees WHY the option is off, parallel
+  // to the existing 'needs wsRFC endpoint + verified cred' disabled case.
+  const _wsScheme = (((n && n.wsrfc_info) || {}).scheme || '').trim().toLowerCase();
+  const _wsOverride = (n && (n.wsrfc_override || '').trim()) || '';
+  const _wsIsPlainHttp = _wsScheme === 'ws' && !_wsOverride;
+  const hasWsrfc = !!(n && (n.wsrfc_available || _wsOverride));
   const hasVerifiedAbapCred = n && (n.credentials || []).some(
     c => c && c.verified && c.username && c.password);
-  const hasWsrfcRoute = isAbapT && hasWsrfc
+  const hasWsrfcRoute = isAbapT && hasWsrfc && !_wsIsPlainHttp
                         && (hasVerifiedAbapCred || hasAbapUser);
   addT('wsrfc',
        hasWsrfcRoute
          ? 'SXPG over WebSocket RFC (HTTPS /sap/bc/rfc)'
-         : 'SXPG over WebSocket RFC — no route (needs wsRFC endpoint + verified cred)',
+         : _wsIsPlainHttp
+           ? 'SXPG over WebSocket RFC — no route (plain-HTTP endpoint; set wsrfc_override to a wss:// URL)'
+           : 'SXPG over WebSocket RFC — no route (needs wsRFC endpoint + verified cred)',
        !hasWsrfcRoute);
   addT('cve_31324', 'CVE-2025-31324 (Java unauth)', !hasCve);
   addT('cve_42884', 'CVE-2025-42884 (Java EP PCM JNDI)', !hasCve42884);

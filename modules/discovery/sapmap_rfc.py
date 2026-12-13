@@ -558,6 +558,7 @@ def _norm_instance_nr(value) -> str:
 WSRFC_ROUTE_WSRFC = "wsrfc"
 WSRFC_ROUTE_LEGACY = "legacy"
 WSRFC_ROUTE_CPIC_FALLBACK_VIA_ROUTER = "cpic_fallback_via_router"
+WSRFC_ROUTE_CPIC_FALLBACK_PLAIN_HTTP = "cpic_fallback_plain_http"
 WSRFC_ROUTE_SNC_OVERRIDE = "snc_override"
 WSRFC_ROUTE_ERROR = "error"
 
@@ -581,13 +582,25 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
       an explicit ``wsrfc_override`` (operator vouches for the endpoint)
       or ``prefer="wsrfc"`` (dispatch-ladder opt-in, PR 5b) still force
       the direct wsRFC route.
+    * ``"cpic_fallback_plain_http"`` — PR 5d: scanner confirmed a
+      plain-HTTP wsRFC endpoint (``wsrfc_info["scheme"] == "ws"``), but
+      ``saprfclib.connect_ws`` is TLS-only — it unconditionally wraps the
+      socket in ``ssl.wrap_socket`` with no ``ws://`` code path.  A
+      direct dial would fail at the TLS handshake with
+      ``SSLError: WRONG_VERSION_NUMBER``.  Fall back to classic CPIC.
+      Same escape hatches as the via-router case: a ``wsrfc_override``
+      (operator supplies a different endpoint — typically a ``wss://``
+      URL) or ``prefer="wsrfc"`` (forces the direct dial; fails-closed
+      with an actionable error).
     * ``"snc_override"`` — operator forced the SNC branch via
       ``prefer="snc"`` (PR 5b).  wsRFC never fires; SNC + SAProuter stay
       in the classic-CPIC params.  ``payload`` is ``{}``.
     * ``"error"`` — ``payload`` is a human-readable reason.  Current
       causes: ``prefer="wsrfc"`` requested but the node has no endpoint
       configured; scanner tagged ``via_saprouter`` but the node has no
-      ``saprouter`` prefix to fall back through.  Callers raise.
+      ``saprouter`` prefix to fall back through; ``prefer="wsrfc"`` on a
+      plain-HTTP endpoint (PR 5d — saprfclib can't dial ``ws://``).
+      Callers raise.
 
     The ``prefer`` argument is a transport-layer hint distinct from
     ``execute_os_command``'s CHANNEL-layer ``prefer``.  Accepted values
@@ -634,6 +647,39 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
                 "saprouter prefix to fall back through — either set "
                 "node.saprouter, clear wsrfc_info['via_saprouter'], or "
                 "pass prefer='wsrfc' to force the direct dial")
+
+    # PR 5d asymmetry guard: scanner probes BOTH TLS and plain HTTP (the
+    # Upgrade handshake works identically over ws:// and wss://), but
+    # saprfclib.connect_ws is TLS-only — there is no plain-HTTP code path,
+    # `ssl.wrap_socket` always runs.  A direct dial against a scheme=ws
+    # endpoint fails at TLS handshake (SSLError WRONG_VERSION_NUMBER).
+    # Fall back to classic CPIC when the scanner confirmed a plain-HTTP
+    # endpoint AND the operator didn't vouch for an alternate URL.
+    #
+    # Operator opt-outs mirror the via_router case EXACTLY — either one
+    # must bypass the guard, not both:
+    #   * ``wsrfc_override`` — operator supplied an alternate endpoint
+    #     (expected to be wss://); ``_wsrfc_params_for`` has already
+    #     parsed it, so the override's actual scheme decides whether the
+    #     saprfclib dial will succeed.  Operator vouches for the result.
+    #   * ``prefer="wsrfc"`` — dispatch-ladder opt-in; operator asked us
+    #     NOT to fall back.  Combined with no override, this is the only
+    #     case where we emit a hard ERROR with actionable text, because
+    #     every other outcome has a sensible default (fall back / let
+    #     the override drive).
+    scheme = (wsrfc_info.get("scheme") or "").strip().lower()
+    if scheme == "ws" and not has_override:
+        if prefer == "wsrfc":
+            return (WSRFC_ROUTE_ERROR,
+                    "prefer='wsrfc' requested but scanner found a plain-HTTP "
+                    "endpoint (scheme='ws') and no wsrfc_override is set; "
+                    "saprfclib.connect_ws is TLS-only and would fail at the "
+                    "handshake with SSLError WRONG_VERSION_NUMBER — either "
+                    "set wsrfc_override to a wss:// URL (operator vouches "
+                    "for the endpoint), drop prefer='wsrfc' to fall back to "
+                    "CPIC, or wait for saprfclib to grow a plain-HTTP ws:// "
+                    "code path")
+        return (WSRFC_ROUTE_CPIC_FALLBACK_PLAIN_HTTP, {})
 
     return (WSRFC_ROUTE_WSRFC, wsrfc_params)
 
@@ -799,6 +845,25 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
               f"but authenticated wsRFC cannot tunnel through SAProuter "
               f"(saprfclib wants HTTP CONNECT, not NI_ROUTE) — falling "
               f"back to classic CPIC through the router")
+    elif route == "cpic_fallback_plain_http":
+        # PR 5d: scanner confirmed a reachable wsRFC endpoint over plain
+        # HTTP (scheme=ws), but saprfclib.connect_ws unconditionally wraps
+        # the socket in TLS — a direct dial would blow up at the TLS
+        # handshake with SSLError WRONG_VERSION_NUMBER.  Fall back to
+        # classic CPIC on the 33NN gateway.  Operator opt-outs:
+        # wsrfc_override (supply a wss:// URL on an alternate ICM port)
+        # or prefer="wsrfc" (dispatch-ladder opt-in — _wsrfc_resolve_route
+        # returns ERROR with an actionable message there, so this branch
+        # never fires in that path).
+        info = getattr(node, "wsrfc_info", None) or {}
+        _ep = info.get("endpoint_url") or (
+            f"ws://{info.get('host', '?')}:{info.get('port', '?')}"
+            f"{info.get('path', '/sap/bc/rfc')}")
+        print(f"[!] {node.sid}: WSRFC endpoint is plain HTTP ({_ep}) "
+              f"but saprfclib.connect_ws is TLS-only — falling back to "
+              f"classic CPIC on the 33NN gateway.  To use wsRFC set "
+              f"wsrfc_override to a wss:// URL, or (long term) wait for "
+              f"saprfclib to grow a ws:// code path")
     elif route == "snc_override":
         # Operator-forced SNC + classic CPIC via prefer="snc" (PR 5b).
         # Classic-CPIC path carries both SNC and SAProuter intact —
