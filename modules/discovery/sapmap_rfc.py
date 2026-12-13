@@ -397,8 +397,12 @@ def _wsrfc_params_for(node) -> dict:
                     getattr(node, "ip", "") or
                     getattr(node, "hostname", ""))
             port = int(info.get("port") or 443)
-    elif available and info.get("endpoint_url"):
-        # Scanner found a reachable endpoint; use it verbatim.
+    elif available and info.get("host") and info.get("port"):
+        # Scanner found a reachable endpoint; use it verbatim.  The
+        # endpoint_url field is just the formatted summary — ``host +
+        # port + path`` alone is enough to dial, and keeping the gate
+        # loose avoids breaking a .sapmap saved before endpoint_url
+        # was added (or a hand-authored script fixture).
         host = info.get("host", "") or getattr(node, "ip", "")
         port = int(info.get("port") or 0)
         path = info.get("path") or "/sap/bc/rfc"
