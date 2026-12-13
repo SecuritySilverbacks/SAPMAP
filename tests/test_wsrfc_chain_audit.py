@@ -53,17 +53,21 @@ MODULES_ROOT = os.path.join(REPO_ROOT, "modules")
 # a CPIC fallback.  A future PR that routes either through
 # ``_get_connection`` must DELETE the entry here and flip the wiki row.
 KNOWN_BYPASS = {
-    # rfc_replay_ticket builds its own Connection with a mysapsso2=
-    # cookie — Credentials doesn't model cookies, so routing through
-    # _get_connection needs a sibling helper.  Operator workaround:
-    # http_replay_ticket on the same propagator.
-    "modules/exploitation/sap_ticket_propagate.py":
-        "rfc_replay_ticket passes a mysapsso2= cookie not modelled "
-        "by Credentials",
     # cleanup_destinations is dormant / future-caller code at the
     # time of the PR 4 audit; the bypass exists but has no callers
     # in the current tree.  Flag in the matrix so a future caller
     # isn't surprised on wsRFC-only targets.
+    #
+    # PR 5c removed ``modules/exploitation/sap_ticket_propagate.py``
+    # from this list: ``rfc_replay_ticket`` now accepts a
+    # ``wsrfc_params`` kwarg that the orchestrator resolves via
+    # ``sapmap_rfc._wsrfc_resolve_route`` — the Credentials dataclass
+    # still doesn't model mysapsso2 cookies, but the seam consumes
+    # route-resolver output directly, so the invariant "every authed
+    # RFC call either goes through _get_connection OR engages the
+    # shared route resolver" holds.  The dynamic scan below treats
+    # ``_wsrfc_resolve_route(`` as a second acceptable seam-engagement
+    # pattern alongside ``_get_connection(``.
     "modules/ops/sapmap_cleanup.py":
         "engagement-finalization SM59 cleanup; currently has no "
         "callers (dormant); pre-dates the PR 2 seam",
@@ -159,6 +163,17 @@ _RE_GET_CONNECTION_CALL = re.compile(
     r"\b_get_connection\s*\(",
 )
 
+# PR 5c (#305): a caller that cannot use ``_get_connection(node, creds)``
+# directly (e.g. ``rfc_replay_ticket`` which layers a mysapsso2 cookie
+# the ``Credentials`` dataclass doesn't model) is still considered to
+# engage the wsRFC transport seam when it consults
+# ``sapmap_rfc._wsrfc_resolve_route`` — the PR-5a helper that owns the
+# route-vs-asymmetry decision.  Treat both call shapes as acceptable
+# seam engagement for the dynamic-scan invariant.
+_RE_WSRFC_RESOLVE_ROUTE_CALL = re.compile(
+    r"\b_wsrfc_resolve_route\s*\(",
+)
+
 
 _RE_CLASS_RFCCONNECTION = re.compile(r"^class\s+RFCConnection\b", re.MULTILINE)
 
@@ -178,6 +193,8 @@ def test_every_backend_rfcconnection_routes_through_get_connection():
             continue  # Backend definition file itself (sap_rfc_ctypes / sap_rfc_pure)
         if _RE_GET_CONNECTION_CALL.search(text):
             continue  # File does route through the seam
+        if _RE_WSRFC_RESOLVE_ROUTE_CALL.search(text):
+            continue  # File engages the route resolver directly (PR 5c)
         if rel in KNOWN_BYPASS:
             continue  # Documented allow-list
         violators.append(rel)
@@ -248,17 +265,39 @@ def test_named_chain_entry_file_calls_get_connection(rel_path: str, chain: str):
 # 4. rfc_replay_ticket is pinned as the known BLOCKED bypass
 # ---------------------------------------------------------------------------
 
-def test_rfc_replay_ticket_is_still_in_known_bypass():
-    """rfc_replay_ticket is in KNOWN_BYPASS because it passes a
-    mysapsso2= cookie that Credentials doesn't model.  If a future
-    refactor routes it through _get_connection, DELETE the entry
-    from KNOWN_BYPASS and flip the wiki row — this test is the
-    tripwire."""
-    assert "modules/exploitation/sap_ticket_propagate.py" in KNOWN_BYPASS, (
-        "KNOWN_BYPASS lost its sap_ticket_propagate.py entry — if "
-        "rfc_replay_ticket now routes through _get_connection, update "
-        "the wiki chain compatibility matrix to flip the BLOCKED row "
-        "to WORKS."
+def test_rfc_replay_ticket_engages_wsrfc_seam():
+    """PR 5c: ``rfc_replay_ticket`` now accepts a ``wsrfc_params`` kwarg
+    and the orchestrator (``propagate_via_forged_ticket``) resolves the
+    route via ``_wsrfc_resolve_route`` — the invariant "every authed
+    RFC call engages the shared seam" holds through the route resolver
+    even though Credentials still can't model the mysapsso2 cookie.
+    A regression that removed the engagement would silently reintroduce
+    the PR-4-era bypass."""
+    path = os.path.join(REPO_ROOT, "modules/exploitation/sap_ticket_propagate.py")
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    assert "wsrfc_params" in text, (
+        "rfc_replay_ticket lost its wsrfc_params kwarg — the mysapsso2 "
+        "ticket replay would silently bypass wsRFC-only targets again."
+    )
+    assert "_wsrfc_resolve_route" in text, (
+        "propagate_via_forged_ticket lost its _wsrfc_resolve_route call "
+        "— the route decision is no longer being made in the ticket "
+        "orchestrator, so wsRFC-only targets will fall through to the "
+        "classic-CPIC dial that cannot reach them."
+    )
+
+
+def test_sap_ticket_propagate_not_in_known_bypass():
+    """Companion guard: ``sap_ticket_propagate.py`` must NOT be in the
+    KNOWN_BYPASS allow-list — PR 5c engaged the seam, re-adding the
+    file would hide a regression on a caller that reintroduced the
+    bypass."""
+    assert "modules/exploitation/sap_ticket_propagate.py" not in KNOWN_BYPASS, (
+        "KNOWN_BYPASS re-added sap_ticket_propagate.py — if a refactor "
+        "reintroduced the direct RFCConnection construction, revert it "
+        "and update the wiki chain compatibility matrix to flip the "
+        "WORKS row back to BLOCKED."
     )
 
 
