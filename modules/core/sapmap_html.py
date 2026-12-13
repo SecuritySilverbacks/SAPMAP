@@ -1103,14 +1103,14 @@ body {
            nothing eligible (e.g. checkAllGateways() with no GW ports). -->
       <div class="dd-header">Bulk vuln checks</div>
       <div class="dd-item" onclick="checkAllGateways()">&#128272; Check All GW Vulnerabilities</div>
-      <div class="dd-item" onclick="checkAllBetrusted()">&#128272; Check All 10KBlaze (MS Betrusted)</div>
-      <div class="dd-item" onclick="checkAllCve31324()">&#128272; Check All CVE-2025-31324 (Java VisualComposer)</div>
-      <div class="dd-item" onclick="checkAllCve42884()">&#128272; Check All CVE-2025-42884 (Java EP PCM JNDI inj.)</div>
-      <div class="dd-item" onclick="checkAllCve6287()">&#128272; Check All CVE-2020-6287 (RECON)</div>
-      <div class="dd-item" onclick="checkAllCve22536()">&#128272; Check All CVE-2022-22536 (ICMAD)</div>
-      <div class="dd-item" onclick="checkAllCve58240()">&#128272; Check All CVE-2026-58240 (MS ASCS_GW rogue reg.)</div>
+      <div class="dd-item" onclick="checkAllBetrusted()">&#128272; CVE-2020-6207 — Check All MS Betrusted (10KBlaze)</div>
+      <div class="dd-item" onclick="checkAllCve31324()">&#128272; CVE-2025-31324 — Check All Java VisualComposer</div>
+      <div class="dd-item" onclick="checkAllCve42884()">&#128272; CVE-2025-42884 — Check All Java EP PCM JNDI inj.</div>
+      <div class="dd-item" onclick="checkAllCve6287()">&#128272; CVE-2020-6287 — Check All RECON</div>
+      <div class="dd-item" onclick="checkAllCve22536()">&#128272; CVE-2022-22536 — Check All ICMAD smuggle</div>
+      <div class="dd-item" onclick="checkAllCve58240()">&#128272; CVE-2026-58240 — Check All MS ASCS_GW rogue reg.</div>
       <div class="dd-item" onclick="checkAllRouterInfo()">&#128272; Check All SAProuter Info Leak</div>
-      <div class="dd-item" onclick="checkAllMsInfoDisclosure()">&#128272; Check All MS Info Disclosure (text/dump ACL) — CVE-2026-120179</div>
+      <div class="dd-item" onclick="checkAllMsInfoDisclosure()">&#128272; CVE-2026-120179 — Check All MS Info Disclosure (text/dump ACL)</div>
       <div class="dd-item" onclick="checkAllSnc()">&#128274; Check All SNC Posture</div>
       <div class="dd-sep"></div>
       <div class="dd-header">Analysis</div>
@@ -1438,12 +1438,12 @@ body {
       <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
-      <div class="ctx-item" data-action="check_ms">&#128270; Check MS Betrusted &mdash; 10KBlaze (CVE-2020-6207)</div>
-      <div class="ctx-item" data-action="check_cve_58240">&#128270; Check CVE-2026-58240 (MS ASCS_GW rogue reg.)</div>
-      <div class="ctx-item" data-action="check_cve_31324">&#128270; Check CVE-2025-31324 (Java VisualComposer)</div>
-      <div class="ctx-item" data-action="check_cve_42884" title="NON-DESTRUCTIVE.  Probes the Enterprise Portal PCM admin SOAP web service (DefaultService_PcmSi) on the AS Java HTTP port: fetches the binding WSDL (unauth check) and runs a JNDI timing oracle (does an attacker-set java.naming.provider.url make the node dial an outbound socket from new InitialContext(env)?).  Sends only benign SOAP calls + loopback latency probes — no serialized object.  Verdict JNDI_INJECTION_LIVE = unauth + unpatched for Note 3660969.  Java-only.">&#128270; Check CVE-2025-42884 (Java EP PCM JNDI inj.)</div>
-      <div class="ctx-item" data-action="check_cve_6287">&#128270; Check CVE-2020-6287 (RECON)</div>
-      <div class="ctx-item" data-action="check_cve_22536">&#128270; Check CVE-2022-22536 (ICMAD smuggle)</div>
+      <div class="ctx-item" data-action="check_ms">&#128270; CVE-2020-6207 — Check MS Betrusted (10KBlaze)</div>
+      <div class="ctx-item" data-action="check_cve_58240">&#128270; CVE-2026-58240 — Check MS ASCS_GW rogue reg.</div>
+      <div class="ctx-item" data-action="check_cve_31324">&#128270; CVE-2025-31324 — Check Java VisualComposer</div>
+      <div class="ctx-item" data-action="check_cve_42884" title="NON-DESTRUCTIVE.  Probes the Enterprise Portal PCM admin SOAP web service (DefaultService_PcmSi) on the AS Java HTTP port: fetches the binding WSDL (unauth check) and runs a JNDI timing oracle (does an attacker-set java.naming.provider.url make the node dial an outbound socket from new InitialContext(env)?).  Sends only benign SOAP calls + loopback latency probes — no serialized object.  Verdict JNDI_INJECTION_LIVE = unauth + unpatched for Note 3660969.  Java-only.">&#128270; CVE-2025-42884 — Check Java EP PCM JNDI inj.</div>
+      <div class="ctx-item" data-action="check_cve_6287">&#128270; CVE-2020-6287 — Check RECON</div>
+      <div class="ctx-item" data-action="check_cve_22536">&#128270; CVE-2022-22536 — Check ICMAD smuggle</div>
       <div class="ctx-item" data-action="wd_rediscover">&#128260; Rediscover WD topology (cache + backends)</div>
       <div class="ctx-item" data-action="check_linux_lpe">&#128275; Check Linux Root LPE (Copy Fail / pedit-COW / Dirty Frag)</div>
       <div class="ctx-item" data-action="check_windows_lpe">&#128274; Check Windows SYSTEM LPE (auto: EfsPotato / GodPotato / MiniPlasma)</div>
@@ -1455,7 +1455,7 @@ body {
       <div class="ctx-item write-op" data-action="client_roles">&#128202; Retrieve Client Roles</div>
       <div class="ctx-item write-op" data-action="default_creds">&#9888; Check Default Accounts</div>
       <div class="ctx-item" data-action="check_router_info">&#128268; Check SAProuter Info Leak</div>
-      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Tracked as CVE-2026-120179 (SAP Note 3830809); the fix is to enforce the MS ACLs — set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128268; Check MS Info Disclosure (text/dump ACL) — CVE-2026-120179</div>
+      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Tracked as CVE-2026-120179 (SAP Note 3830809); the fix is to enforce the MS ACLs — set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128268; CVE-2026-120179 — Check MS Info Disclosure (text/dump ACL)</div>
       <div class="ctx-item" data-action="scan_logon_banners" title="DIAG logon-banner secret scan (issue #68).  Opens one DIAG session to the dispatcher (32XX), scrapes the login screen's DYNT atom text — the message admins typically put there (support contacts, service account hints, maintenance notes, QR links, etc.) — and runs the result through the sap_logon_text_secrets regex catalogue.  Flags admin-posted credentials (user/password adjacency across EN/DE/ES/NL, SAP*/DDIC/EARLYWATCH names near a password label), AWS keys / private keys / JWTs / bearer tokens, email addresses, phone numbers and infra IPs.  Raw banner text + findings JSON land in loot/logon_banners/&lt;SID&gt;/ per scan; CRITICAL/HIGH hits bubble into the findings bus and the top banner.  Operator textarea on the modal accepts additional regex (one per line, optional 'SEV:' prefix) for tenant-specific keywords.">&#128269; Scan Logon Banner for Secrets</div>
       <div class="ctx-item" data-action="router_scan">&#128270; Scan Internally via SAProuter</div>
     </div>
@@ -1472,13 +1472,13 @@ body {
       <div class="ctx-item" data-action="create_user_betrusted">&#128272; Create User (10KBLAZE Full Chain)</div>
       <div class="write-op ctx-item" data-action="set_attacker_ip" title="Override the attacker IP that 10KBLAZE / betrusted injects into the Gateway trust list.  Only needed when SAPMAP runs behind a SNAT'ing router (VPN / Docker-bridge / off-subnet host) — the auto-detect returns your LOCAL IP, but the GW sees the SNAT'd apparent source IP and the trust check fails even on a vulnerable kernel.  Set this to the IP the TARGET sees you as.">&#128269; Set 10KBLAZE Attacker IP (NAT override)&hellip;</div>
       <div class="write-op ctx-item" data-action="set_gw_source_ip" title="Pin the source IP declared as the GW SAPXPG F_SAP_INIT ncpic_lu (what the gateway's reginfo matches registrations against).  DISTINCT from the 10KBLAZE attacker IP above — that one feeds the MS-betrusted trust list.  Needed when the GW SAPXPG exploit is tunnelled through a SAProuter/NAT: the gateway sees the router's IP as the peer, so the auto-detected LOCAL IP won't match a router-pinned reginfo — F_SAP_INIT silently fails and Step 3 hangs.  Set this to the gateway-visible IP (usually the SAProuter's own IP).  Blank = auto-detect (correct for a direct connection).">&#128272; Set GW Source IP (SAProuter/NAT)&hellip;</div>
-      <div class="ctx-item" data-action="exploit_cve_58240_register">&#9889; Register Rogue ASCS Gateway (CVE-2026-58240)</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_register">&#9889; CVE-2026-58240 — Register Rogue ASCS Gateway</div>
       <div class="ctx-item" data-action="exploit_cve_58240_unregister">&#128245; Unregister Rogue ASCS Gateway (cleanup)</div>
       <div class="ctx-item" data-action="create_user_java">&#128100; Create User (Java UME)</div>
-      <div class="ctx-item" data-action="exploit_cve_31324_drop">&#128272; Drop JSP Webshell (CVE-2025-31324)</div>
-      <div class="ctx-item" data-action="exploit_cve_42884_drop" title="Drop a JSP webshell via one CVE-2025-42884 blind fire.  Writes the tiny (838 B) JSP to the derived irj/root with a single PowerShell -EncodedCommand WriteAllBytes, then verifies it over HTTP.  Afterwards the OS Command Terminal, File Browser and Create-User (Java UME) all work with CAPTURED output through that webshell.  Windows targets only (the single-shot write is Windows-specific).  Remember to remove the file when done.">&#128272; Drop JSP Webshell (CVE-2025-42884)</div>
+      <div class="ctx-item" data-action="exploit_cve_31324_drop">&#128272; CVE-2025-31324 — Drop JSP Webshell</div>
+      <div class="ctx-item" data-action="exploit_cve_42884_drop" title="Drop a JSP webshell via one CVE-2025-42884 blind fire.  Writes the tiny (838 B) JSP to the derived irj/root with a single PowerShell -EncodedCommand WriteAllBytes, then verifies it over HTTP.  Afterwards the OS Command Terminal, File Browser and Create-User (Java UME) all work with CAPTURED output through that webshell.  Windows targets only (the single-shot write is Windows-specific).  Remember to remove the file when done.">&#128272; CVE-2025-42884 — Drop JSP Webshell</div>
       <div class="ctx-item" data-action="wd_admin_probe_defaults">&#128270; Probe WD admin default credentials</div>
-      <div class="ctx-item" data-action="icmad_acl_bypass">&#9889; ICMAD ACL Bypass Sweep (CVE-2022-22536)</div>
+      <div class="ctx-item" data-action="icmad_acl_bypass">&#9889; CVE-2022-22536 — ICMAD ACL Bypass Sweep</div>
       <div class="ctx-item" data-action="icmad_heapdump_pull">&#128190; ICMAD &#8594; Pull Heap Dump (HPROF)</div>
       <div class="ctx-item" data-action="create_user_gw">&#128100; Create User (GW Exploit)</div>
       <div class="ctx-item" data-action="create_user_dpmon_sapstar">&#9889; Create User (dpmon SAP*, kernel &ge; 790)</div>
@@ -1663,12 +1663,12 @@ body {
   <div class="ctx-item write-op" data-action="map_cleanup_all">&#129529; Cleanup All Users</div>
   <div class="ctx-item" data-action="map_scan_all_logon_banners" title="Issue #68 — scan every ABAP dispatcher's DIAG logon banner for secrets.  Pure read, no account touched.">&#128269; Scan All Logon Banners for Secrets&hellip;</div>
   <div class="ctx-item" id="map-ctx-check-all-gw" data-action="map_check_all_gw">&#128272; Check All GW Vulnerabilities</div>
-  <div class="ctx-item" id="map-ctx-check-all-betrusted" data-action="map_check_all_betrusted">&#128272; Check All 10KBlaze (MS Betrusted)</div>
-  <div class="ctx-item" id="map-ctx-check-all-cve-31324" data-action="map_check_all_cve_31324">&#128272; Check All CVE-2025-31324 (Java VisualComposer)</div>
-  <div class="ctx-item" id="map-ctx-check-all-cve-42884" data-action="map_check_all_cve_42884">&#128272; Check All CVE-2025-42884 (Java EP PCM JNDI inj.)</div>
-  <div class="ctx-item" id="map-ctx-check-all-cve-6287" data-action="map_check_all_cve_6287">&#128272; Check All CVE-2020-6287 (RECON)</div>
-  <div class="ctx-item" id="map-ctx-check-all-cve-22536" data-action="map_check_all_cve_22536">&#128272; Check All CVE-2022-22536 (ICMAD)</div>
-  <div class="ctx-item" id="map-ctx-check-all-cve-58240" data-action="map_check_all_cve_58240">&#128272; Check All CVE-2026-58240 (MS ASCS_GW rogue reg.)</div>
+  <div class="ctx-item" id="map-ctx-check-all-betrusted" data-action="map_check_all_betrusted">&#128272; CVE-2020-6207 — Check All MS Betrusted (10KBlaze)</div>
+  <div class="ctx-item" id="map-ctx-check-all-cve-31324" data-action="map_check_all_cve_31324">&#128272; CVE-2025-31324 — Check All Java VisualComposer</div>
+  <div class="ctx-item" id="map-ctx-check-all-cve-42884" data-action="map_check_all_cve_42884">&#128272; CVE-2025-42884 — Check All Java EP PCM JNDI inj.</div>
+  <div class="ctx-item" id="map-ctx-check-all-cve-6287" data-action="map_check_all_cve_6287">&#128272; CVE-2020-6287 — Check All RECON</div>
+  <div class="ctx-item" id="map-ctx-check-all-cve-22536" data-action="map_check_all_cve_22536">&#128272; CVE-2022-22536 — Check All ICMAD smuggle</div>
+  <div class="ctx-item" id="map-ctx-check-all-cve-58240" data-action="map_check_all_cve_58240">&#128272; CVE-2026-58240 — Check All MS ASCS_GW rogue reg.</div>
   <div class="ctx-item" id="map-ctx-check-all-router-info" data-action="map_check_all_router_info">&#128272; Check All SAProuter Info Leak</div>
   <div class="ctx-item" id="map-ctx-check-all-snc" data-action="map_check_all_snc">&#128274; Check All SNC Posture</div>
   <div class="ctx-item" data-action="map_attack_coverage">&#9876;&#65039; ATT&amp;CK Coverage Matrix</div>
@@ -2532,14 +2532,14 @@ body {
     </div>
     <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:14px">
       <label class="autopwn-cb"><input type="checkbox" id="vsel-gw" checked> RFC Gateway Vulnerability (every SAP)</label>
-      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms" checked> MS Betrusted / CVE-2020-6207 (every SAP)</label>
+      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms" checked> CVE-2020-6207 — MS Betrusted (every SAP)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-31324" checked> CVE-2025-31324 — VisualComposer JSP unauth (Java only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-42884" checked> CVE-2025-42884 — Enterprise Portal PCM JNDI inj. (Java only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-6287" checked> CVE-2020-6287 — RECON (Java only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-22536" checked> CVE-2022-22536 — ICMAD smuggle (ABAP / Java / WD)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-cve-58240" checked> CVE-2026-58240 — MS ASCS_GW rogue registration (ABAP only)</label>
       <label class="autopwn-cb"><input type="checkbox" id="vsel-router-info" checked> SAProuter Info Leak (SAProuter nodes)</label>
-      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms-info" checked> MS text/dump Info Disclosure — CVE-2026-120179 (ABAP / dual-stack / WD)</label>
+      <label class="autopwn-cb"><input type="checkbox" id="vsel-ms-info" checked> CVE-2026-120179 — MS text/dump Info Disclosure (ABAP / dual-stack / WD)</label>
       <label class="autopwn-cb" style="color:#d29922">
         <input type="checkbox" id="vsel-default-creds">
         Default Credentials Test (DIAG) &mdash; <strong>may LOCK accounts</strong>
@@ -3284,15 +3284,15 @@ body {
     </div>
     <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-gw" checked> Gateway SAPXPG</label>
     <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-10k"> 10KBlaze (MS betrusted, SAP Note 2890213) — slow, off by default</label>
-    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-31324" checked> CVE-2025-31324 (VisualComposer RCE)</label>
-    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-42884" checked> CVE-2025-42884 (EP PCM JNDI inj., Note 3660969)</label>
-    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-recon" checked> CVE-2020-6287 (RECON)</label>
+    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-31324" checked> CVE-2025-31324 — VisualComposer RCE</label>
+    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-42884" checked> CVE-2025-42884 — EP PCM JNDI inj. (Note 3660969)</label>
+    <label class="autopwn-cb"><input type="checkbox" id="apwn-scan-recon" checked> CVE-2020-6287 — RECON</label>
     <label class="autopwn-cb"><input type="checkbox" id="apwn-dpmon-sapstar" checked> dpmon virtual SAP* (kernel &ge; 790, ABAP only)</label>
 
     <div style="font-size:11px;color:#8b949e;margin:10px 0 6px;font-weight:600">
       Post-run detection (non-exploitable, reported only):
     </div>
-    <label class="autopwn-cb"><input type="checkbox" id="apwn-det-icmad" checked> CVE-2022-22536 (ICMAD)</label>
+    <label class="autopwn-cb"><input type="checkbox" id="apwn-det-icmad" checked> CVE-2022-22536 — ICMAD</label>
     <label class="autopwn-cb"><input type="checkbox" id="apwn-det-router" checked> SAProuter Info Leak</label>
 
     <div style="font-size:11px;color:#8b949e;margin:10px 0 6px;font-weight:600">
@@ -7899,7 +7899,7 @@ function showCtxMenu(e, sid) {
     'check_cve_31324':       'Only applicable to Java / double-stack systems',
     'check_cve_42884':       'Only applicable to Java / double-stack systems (Enterprise Portal PCM admin WS)',
     'check_cve_58240':       'Only applicable to ABAP / double-stack systems (MS is an ABAP kernel component)',
-    'exploit_cve_58240_register':   'Run "Check CVE-2026-58240" first — need a target where the opcode family is recognised',
+    'exploit_cve_58240_register':   'Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — need a target where the opcode family is recognised',
     'exploit_cve_58240_unregister': 'Nothing to clean up — no rogue ASCS gateway has been registered from this session',
     'check_cve_6287':        'Only applicable to Java / double-stack systems',
     'check_cve_22536':       'Only applicable to ICM-fronted nodes (ABAP / Java / Web Dispatcher)',
@@ -7911,9 +7911,9 @@ function showCtxMenu(e, sid) {
     'harvest_btp_creds':     (!isAbapStack
         ? 'Harvest BTP Credentials is ABAP-only — the backend reads OA2C_CLIENT[_EXT] (OAuth profiles) and RSECTAB via RFC, both ABAP DDIC tables.  Java SecStore has no native BTP OAuth client equivalent.'
         : 'Needs a verified RFC credential or a SAPMAP-created user — RFC_READ_TABLE on OA2C / RSECTAB needs a working ABAP logon.  Run Standard Scan + Provide Credentials, or create a user via the GW / 10KBLAZE / dpmon chains first.'),
-    'exploit_cve_31324_drop': 'Run Check CVE-2025-31324 first; vulnerability required',
-    'exploit_cve_42884_drop': 'Run Check CVE-2025-42884 first; Java EP PCM JNDI vulnerability required (webshell drop is Windows-only)',
-    'icmad_acl_bypass':       'Run Check CVE-2022-22536 first to discover a vulnerable ICM port',
+    'exploit_cve_31324_drop': 'Run "CVE-2025-31324 — Check Java VisualComposer" first; vulnerability required',
+    'exploit_cve_42884_drop': 'Run "CVE-2025-42884 — Check Java EP PCM JNDI inj." first; Java EP PCM JNDI vulnerability required (webshell drop is Windows-only)',
+    'icmad_acl_bypass':       'Run "CVE-2022-22536 — Check ICMAD smuggle" first to discover a vulnerable ICM port',
     'icmad_heapdump_pull':    'Run ICMAD ACL Bypass Sweep first; /heapdump/ must bypass to enable HPROF pull',
     'create_user_java':      'Requires Java / dual-stack system AND a usable CVE-2025-31324, CVE-2025-42884, RECON, or GW SAPXPG vuln',
     'create_user_gw':   'Requires a vulnerable RFC Gateway',
@@ -9934,7 +9934,7 @@ async function ctxAction(action) {
       const evidenceOk = nn && (nn.cve_2026_58240_evidence === 'opcode_recognised'
                                 || nn.cve_2026_58240_evidence === 'confirmed_vulnerable');
       if (!evidenceOk) {
-        showToast('Run "Check CVE-2026-58240" first — opcode family status unknown', 'warn');
+        showToast('Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — opcode family status unknown', 'warn');
         break;
       }
       const attacker_ip = prompt(
@@ -12675,7 +12675,7 @@ function showDetails(sid, opts) {
           + 'onclick="openLootBrowser()">&#128194; Open Loot Browser</button>'
         : '';
       return '<div class="detail-section">' +
-        '<h4 style="color:#f85149">&#128268; MS Info Disclosure — CVE-2026-120179 (Vulnerable — HIGH)</h4>' +
+        '<h4 style="color:#f85149">&#128268; CVE-2026-120179 — MS Info Disclosure (Vulnerable — HIGH)</h4>' +
         '<div class="detail-row"><span class="detail-key">Endpoint</span>'
           + '<span class="detail-val" style="font-family:monospace;font-size:11px">'
           + escHtml(dumpUrl) + '</span></div>' +

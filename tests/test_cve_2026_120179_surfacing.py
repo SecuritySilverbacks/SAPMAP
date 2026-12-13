@@ -32,7 +32,7 @@ def test_per_node_scan_menu_item_carries_cve():
     official CVE at the point of action."""
     import sapmap_html
     html = sapmap_html.get_html()
-    assert (f"Check MS Info Disclosure (text/dump ACL) — {CVE}"
+    assert (f"{CVE} — Check MS Info Disclosure (text/dump ACL)"
             in html), "per-node MS Info Disclosure menu item lost the CVE"
 
 
@@ -41,7 +41,7 @@ def test_check_all_menu_item_carries_cve():
     carry the CVE too (parity with the per-node item)."""
     import sapmap_html
     html = sapmap_html.get_html()
-    assert (f"Check All MS Info Disclosure (text/dump ACL) — {CVE}"
+    assert (f"{CVE} — Check All MS Info Disclosure (text/dump ACL)"
             in html), "Check All MS Info Disclosure launcher lost the CVE"
 
 
@@ -50,7 +50,8 @@ def test_scan_all_vulns_modal_checkbox_carries_cve():
     text/dump leak must name the CVE, matching its sibling CVE rows."""
     import sapmap_html
     html = sapmap_html.get_html()
-    assert (f"MS text/dump Info Disclosure — {CVE}" in html), (
+    assert (f"{CVE} — MS text/dump Info Disclosure (ABAP / dual-stack / WD)"
+            in html), (
         "scan-all-vulns modal MS-info checkbox lost the CVE")
 
 
@@ -59,7 +60,7 @@ def test_node_detail_panel_header_carries_cve():
     result view and the menu stay consistent."""
     import sapmap_html
     html = sapmap_html.get_html()
-    assert (f"MS Info Disclosure — {CVE} (Vulnerable" in html), (
+    assert (f"{CVE} — MS Info Disclosure (Vulnerable" in html), (
         "MS Info Disclosure detail-panel header lost the CVE")
 
 
