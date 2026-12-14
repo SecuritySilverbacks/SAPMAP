@@ -745,7 +745,7 @@ def exec_command(sid: str, cmdline: str, method: str = "gateway",
         sid: Target system SID (must be pwned)
         cmdline: Shell command to execute
         method: Execution channel — gateway, sxpg, cve_31324, cve_42884,
-            sapcontrol, soap_rfc, wsrfc.
+            sapcontrol, soap_rfc, wsrfc, snc.
             * ``sxpg`` — authenticated SXPG_STEP_XPG_START over CPIC/33NN
               (1 SAL event)
             * ``soap_rfc`` — SXPG_STEP_XPG_START over SOAP-RFC on
@@ -759,6 +759,12 @@ def exec_command(sid: str, cmdline: str, method: str = "gateway",
               Works on firewalled Java-only boxes where neither CPIC
               nor SOAP-RFC are reachable.  Capability floor: ABAP
               Platform 1909 (SAP KBA 3333728).
+            * ``snc`` (issue #305 PR 5b) — SXPG_STEP_XPG_START on classic
+              SNC+CPIC transport, forcing the SNC branch of
+              ``_get_connection`` even when the node has both a looted
+              PSE AND a scanner-detected wsRFC endpoint.  Use when
+              operator posture is to USE SNC's trust boundary (not the
+              wsRFC WSS one).
         confirm: Must be true to execute
     """
     if (ro := _read_only_guard()):
