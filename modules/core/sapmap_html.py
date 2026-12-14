@@ -13290,11 +13290,11 @@ function showDetails(sid, opts) {
     <div class="detail-section">
       <h4>Open Ports</h4>
       ${(() => {
-        // Collect (port -> {nr, svc}) so each pill can describe the
+        // Collect (port -> {nr, svc}) so each row can describe the
         // port's SAP role (#249).  When the same port appears on
         // multiple instances we keep the first we see.  PR 5f — also
         // carry the scanner-written service slug (e.g. ``'icm_https'``)
-        // so the pill tooltip prefers the AUTHORITATIVE label from the
+        // so the description prefers the AUTHORITATIVE label from the
         // scanner over port arithmetic, which collapses operator-remapped
         // ports (port 8000 serving HTTPS via ``icm/server_port_<N>``) to
         // the wrong canonical row.
@@ -13309,13 +13309,20 @@ function showDetails(sid, opts) {
         }
         if (portInst.size === 0) return '<div style="color:#484f58">None detected</div>';
         const ports = [...portInst.keys()].sort((a,b)=>a-b);
+        // Issue #319 — operator UX: render as a two-column vertical
+        // list (port | description) rather than a horizontal chip row
+        // with description on hover.  Reuses the existing detail-row /
+        // detail-key / detail-val pattern so the section matches the
+        // Clients and Instances blocks above/below.
         return ports.map(p => {
           const entry = portInst.get(p);
           // Prefer the scanner's stored service label (authoritative on
           // operator-remapped ports); fall back to port arithmetic.
           const desc = labelForSapService(entry.svc) || describeSapPort(p, entry.nr);
-          const titleAttr = desc ? ` title="${escHtml(desc)}"` : '';
-          return `<span style="display:inline-block;background:#21262d;border:1px solid #30363d;border-radius:4px;padding:1px 6px;margin:2px;font-size:11px;font-family:monospace"${titleAttr}>${p}</span>`;
+          const descHtml = desc
+            ? escHtml(desc)
+            : '<span style="color:#484f58">—</span>';
+          return `<div class="detail-row"><span class="detail-key" style="font-family:monospace">${p}</span><span class="detail-val">${descHtml}</span></div>`;
         }).join('');
       })()}
     </div>
