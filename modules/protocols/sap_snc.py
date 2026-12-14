@@ -420,11 +420,47 @@ def _empty_result(protocol: str, host: str, port: int) -> dict:
         "mech_label": "",
         "cryptolib":  "",
         "error":      "",
+        # Issue #330: expose the frame_type when a SAPSNCFrame was
+        # parsed — lets operators (and the detail panel) tell ACCEPT
+        # from REJECTED / INIT_ACK echoes without having to guess
+        # from the bare "enabled" flag. 0 means no frame was parsed.
+        "frame_type": 0,
     }
 
 
+# Issue #330 — A4H lab 2026-12-14 proved the DIAG SNC probe was
+# generating false "SNC: enabled" badges on systems with snc/enable=0
+# and the SNC gateway port 4800 closed. Root cause pinned in the
+# follow-up Explore pass:
+#
+#   * SAP NetWeaver's DIAG dispatcher at 32NN (and SAProuter at 3299)
+#     links SNC wire handlers into the kernel unconditionally. A
+#     plain probe gets echoed with a REJECTED / INIT_ACK SAPSNCFrame
+#     whether or not the profile enables SNC — the SNC layer "exists"
+#     in the dispatcher code path, but the actual security-service
+#     negotiation only runs when snc/enable=1.
+#
+#   * QoP use/max/min = 0 (all three) is the smoking gun: an ACCEPT
+#     frame from a real handshake always carries non-zero QoP (OPEN /
+#     INTEGRITY / PRIVACY = 1 / 2 / 3). A zero-QoP ACCEPT means the
+#     frame was echoed by the carrier, not negotiated. format_summary
+#     already suppresses the QoP phrase under these conditions — the
+#     operator was left with a green "SNC: enabled" badge and three
+#     "QoP INVALID" rows that silently contradict each other.
+#
+# Correct gate: enabled = (frame_type == ACCEPT) AND any_qop_bit_set.
+# Non-ACCEPT frames (REJECTED 0x0c, INIT_ACK 0x03) are informational
+# — they prove the carrier speaks SNCFrame, which the dispatcher does
+# unconditionally, so they are NOT positive confirmation. The
+# authoritative positive signal for SNC posture when the probe is
+# ambiguous is the gateway-port probe (sapmap_scanner's 48NN
+# _tcp_reach + posture classifier) — the 48NN socket only binds when
+# snc/enable=1.
 def _result_from_frame(base: dict, frame: dict) -> dict:
-    base["enabled"]    = (frame["frame_type"] == SNC_FRAME_ACCEPT)
+    accept = (frame["frame_type"] == SNC_FRAME_ACCEPT)
+    has_real_qop = (frame["qop_use"] > 0 or frame["qop_max"] > 0
+                     or frame["qop_min"] > 0)
+    base["enabled"]    = accept and has_real_qop
     base["qop_flag"]   = frame["flags"] & 0xFF
     base["qop_use"]    = frame["qop_use"]
     base["qop_max"]    = frame["qop_max"]
@@ -432,6 +468,15 @@ def _result_from_frame(base: dict, frame: dict) -> dict:
     base["mech_id"]    = frame["mech_id"]
     base["mech_label"] = frame["mech_id_label"]
     base["cryptolib"]  = frame["cryptolib"]
+    base["frame_type"] = frame["frame_type"]
+    # Record the negative-signal reason so the GUI / report can
+    # explain why a parsed-frame probe returned enabled=False.
+    if accept and not has_real_qop:
+        base["error"] = "accepted_frame_with_zero_qop"
+    elif not accept:
+        base["error"] = (
+            f"non_accept_frame_type_0x{frame['frame_type']:02x} "
+            f"(carrier echoed SNCFrame but handshake did not complete)")
     return base
 
 
@@ -501,18 +546,31 @@ def scan_snc_diag(host: str, port: int, timeout: float = 8.0,
 
     frame = _parse_snc_frame(reply)
     if frame:
+        # Issue #330 — let _result_from_frame decide. The previous
+        # `result["enabled"] = True` override after the call misread
+        # REJECTED / INIT_ACK echoes from the DIAG dispatcher (which
+        # carries SNC wire handlers regardless of snc/enable) as
+        # positive. The fix lives in _result_from_frame: ACCEPT +
+        # non-zero QoP is the only positive. The A4H false-positive
+        # trace 2026-12-14 lived exactly here.
         _result_from_frame(result, frame)
-        # Any SAPSNCFrame means the SNC layer is engaged — a server with SNC
-        # off never speaks SNCFrame.  ACCEPT (0x04) completes the handshake
-        # with full mech/QoP; a REJECTED (0x0c) / other frame still proves
-        # SNC is enabled, so don't report those as "not enabled".
-        result["enabled"] = True
     elif _diag_snc_error(reply):
-        # No SNCFrame, but the server returned a "Security Network Layer
-        # (SNC) error" — it rejected the plain probe at the SNC layer, which
-        # only happens when SNC is enabled (a CSTB / non-Kerberos target that
-        # refused our Kerberos INIT token).  Was a false "not enabled".
-        result["enabled"] = True
+        # Issue #330 — the loose text match on "security network
+        # layer" / "(snc)" also fires on snc/enable=0 kernels: the
+        # DIAG dispatcher's own diagnostic text carries those phrases
+        # when the SNC layer refuses an unexpected probe for policy
+        # reasons unrelated to actual SNC enforcement. Keep the
+        # signal visible to the operator via error="…" but do NOT
+        # stamp enabled=True from text alone — if the authoritative
+        # gateway-port probe at 48NN (sapmap_scanner's posture
+        # classifier) finds it reachable, that is what should
+        # greenlight the badge for text-only cases.
+        result["enabled"] = False
+        result["error"] = (
+            "snc_text_marker_without_frame (dispatcher returned "
+            "SNC-tagged text but no SAPSNCFrame — ambiguous signal; "
+            "rely on gateway port 48NN probe for authoritative "
+            "SNC posture verdict)")
     else:
         result["enabled"] = False
 
@@ -580,8 +638,14 @@ def scan_snc_router(host: str, port: int = 3299, timeout: float = 8.0,
 
     frame = _parse_snc_frame(reply)
     if frame:
+        # Issue #330 — mirror of the scan_snc_diag fix: let
+        # _result_from_frame decide (ACCEPT + non-zero QoP), do NOT
+        # unconditionally greenlight on any SNCFrame echo. Same false-
+        # positive shape applies to SAProuter — a 3299 router with no
+        # SNC configured can still echo a non-ACCEPT SNCFrame on a
+        # canned probe, and the previous override promoted that to
+        # "SNC: enabled" in the GUI.
         _result_from_frame(result, frame)
-        result["enabled"] = True       # any SNCFrame = SNC layer engaged
     else:
         result["enabled"] = False
     return result
