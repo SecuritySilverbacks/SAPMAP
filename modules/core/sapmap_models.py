@@ -971,6 +971,22 @@ class SAPNode:
     # when a lab target serves wsRFC with a self-signed cert the SAPMAP
     # trust store doesn't recognise.
     wsrfc_tls_verify: bool = True
+    # PR 5f of #305 — node-level "never use wsRFC" switch.  Default
+    # False (wsRFC is tried first when available, current behavior).
+    # When True, ``_wsrfc_resolve_route`` returns LEGACY even for a
+    # scanner-confirmed endpoint — operators toggle this to pin a
+    # node on classic CPIC permanently without clearing the detection
+    # record (which they may still want visible in the GUI / report).
+    # Honoured by scripting / MCP / REST + GUI ctx-menu "Disable wsRFC
+    # for this host".
+    wsrfc_disabled: bool = False
+    # PR 5f of #305 — last authenticated-wsRFC dial failure, surfaced
+    # on the node detail panel so an operator doesn't have to grep the
+    # log to see WHY wsRFC hard-failed (e.g. CERTIFICATE_VERIFY_FAILED
+    # on a self-signed cert).  Freeform string (``"<ExceptionName>: <msg>"``)
+    # or empty when the last dial succeeded / none attempted.  Cleared
+    # by the dispatcher when the next wsRFC dial succeeds.
+    wsrfc_last_dial_error: str = ""
     scc_links: list = field(default_factory=list)       # SCC hosts whose mappings reach this node
     # Inbound trusted-RFC ACL (from RFCSYSACL table).  Each entry:
     # {rfcsysid, rfcclient, rfcequser, rfcuser, rfcsnc, rfcsameusr}
@@ -1647,6 +1663,8 @@ class SAPNode:
             "wsrfc_override": self.wsrfc_override,
             "wsrfc_rfcdes_entries": list(self.wsrfc_rfcdes_entries),
             "wsrfc_tls_verify": self.wsrfc_tls_verify,
+            "wsrfc_disabled": self.wsrfc_disabled,
+            "wsrfc_last_dial_error": self.wsrfc_last_dial_error,
             "scc_links": list(self.scc_links),
             "rfcsysacl_entries": list(self.rfcsysacl_entries),
             "sapsys_cert_subject_dn": self.sapsys_cert_subject_dn,
@@ -1813,6 +1831,8 @@ class SAPNode:
             wsrfc_override=d.get("wsrfc_override", ""),
             wsrfc_rfcdes_entries=list(d.get("wsrfc_rfcdes_entries", [])),
             wsrfc_tls_verify=d.get("wsrfc_tls_verify", True),
+            wsrfc_disabled=d.get("wsrfc_disabled", False),
+            wsrfc_last_dial_error=d.get("wsrfc_last_dial_error", ""),
             scc_links=list(d.get("scc_links", [])),
             rfcsysacl_entries=list(d.get("rfcsysacl_entries", [])),
             sapsys_cert_subject_dn=d.get("sapsys_cert_subject_dn", ""),

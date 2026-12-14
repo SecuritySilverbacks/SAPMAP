@@ -10846,26 +10846,42 @@ def create_app(api: SAPMAPApi) -> Bottle:
         ``wsrfc_override``: either a bare path like ``/other/rfc`` (used
         instead of the default ``/sap/bc/rfc``) or a full URL like
         ``wss://proxy:443/alt`` that overrides both host:port and path.
-        Empty / ``"-"`` clears.
+        Empty / ``"-"`` clears.  PR 5f — OMIT the key to leave the
+        current override untouched (keep-if-missing); an empty-string
+        still clears.  This lets single-toggle callers (e.g. the GUI
+        ctx-menu "Trust wsRFC cert" item) change one field without
+        clobbering the operator's pinned URL.
 
         ``wsrfc_tls_verify``: optional bool.  Accepts true / false /
-        null; null (the default) leaves the current value unchanged.
-        Only toggle to ``false`` for lab targets with self-signed certs
-        — SAPMAP fails closed on TLS by default per #238.
+        null; null / missing leaves the current value unchanged.  Only
+        toggle to ``false`` for lab targets with self-signed certs —
+        SAPMAP fails closed on TLS by default per #238.
+
+        ``wsrfc_disabled``: optional bool (PR 5f).  When true, the
+        dispatch helper pins this node on classic CPIC permanently even
+        when the scanner left a confirmed wsRFC verdict — operators use
+        this to opt out of wsRFC entirely for one node without clearing
+        the detection record (which they may still want visible in the
+        GUI / report).  Keep-if-missing semantics as above.
         """
         response.content_type = "application/json"
         data = request.json or {}
         node = api.state.get_node(sid)
         if not node:
             return json.dumps({"error": f"Node {sid} not found"})
-        raw = (data.get("wsrfc_override") or "").strip()
-        if raw == "-":
-            raw = ""
-        node.wsrfc_override = raw
-        if raw:
-            print(f"[*] {sid}: wsRFC override set to {raw!r}")
-        else:
-            print(f"[*] {sid}: wsRFC override cleared")
+        # PR 5f — keep-if-missing semantic for the override: only overwrite
+        # when the key is PRESENT in the request.  Empty-string still
+        # clears (operator typed a clear); missing-key is a single-toggle
+        # caller (e.g. a ctx-menu flipping only wsrfc_tls_verify).
+        if "wsrfc_override" in data:
+            raw = (data.get("wsrfc_override") or "").strip()
+            if raw == "-":
+                raw = ""
+            node.wsrfc_override = raw
+            if raw:
+                print(f"[*] {sid}: wsRFC override set to {raw!r}")
+            else:
+                print(f"[*] {sid}: wsRFC override cleared")
         if "wsrfc_tls_verify" in data and data["wsrfc_tls_verify"] is not None:
             v = data["wsrfc_tls_verify"]
             if isinstance(v, str):
@@ -10876,9 +10892,33 @@ def create_app(api: SAPMAPApi) -> Bottle:
             print(f"[*] {sid}: wsRFC TLS verify set to {verify}"
                   + ("  ⚠ INSECURE — only for lab self-signed certs"
                      if not verify else ""))
+        if "wsrfc_disabled" in data and data["wsrfc_disabled"] is not None:
+            v = data["wsrfc_disabled"]
+            if isinstance(v, str):
+                disabled = v.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                disabled = bool(v)
+            node.wsrfc_disabled = disabled
+            print(f"[*] {sid}: wsRFC {'DISABLED (pinned on classic CPIC)' if disabled else 'enabled (dispatcher may route wsRFC)'}")
+        # PR 5f review finding #5 fix — the operator just actioned a
+        # wsRFC-posture remedy (set override, flipped tls_verify, or
+        # disabled wsRFC entirely).  Any stale ``wsrfc_last_dial_error``
+        # is now definitionally out of date — clear it so the GUI red
+        # row and credential-modal banner don't lie about a resolved
+        # situation.  The next wsRFC dial (if one ever runs) will re-
+        # stamp the field if it STILL fails.
+        _wrote_posture = any(k in data for k in
+                              ("wsrfc_override", "wsrfc_tls_verify",
+                               "wsrfc_disabled"))
+        if _wrote_posture and getattr(node, "wsrfc_last_dial_error", ""):
+            node.wsrfc_last_dial_error = ""
+            print(f"[*] {sid}: wsRFC last-dial-error cleared (operator "
+                  f"applied a posture remedy)")
         return json.dumps({"status": "ok",
                             "wsrfc_override": node.wsrfc_override,
-                            "wsrfc_tls_verify": node.wsrfc_tls_verify})
+                            "wsrfc_tls_verify": node.wsrfc_tls_verify,
+                            "wsrfc_disabled": node.wsrfc_disabled,
+                            "wsrfc_last_dial_error": node.wsrfc_last_dial_error})
 
     @app.route("/api/node/<sid>/check_cve_2026_58240", method="POST")
     def node_check_cve_2026_58240(sid):

@@ -14,6 +14,8 @@ Uses sap_rfc_ctypes.RFCConnection for all authenticated operations:
 
 import logging
 import re as _re
+import socket as _socket
+import ssl as _ssl
 import threading
 import time
 from datetime import datetime
@@ -375,7 +377,25 @@ def _wsrfc_params_for(node) -> dict:
     available = bool(getattr(node, "wsrfc_available", False))
     tls_verify = bool(getattr(node, "wsrfc_tls_verify", True))
 
+    # PR 5f — honour the per-node opt-out BEFORE any URL/path parsing so
+    # the dispatcher sees ``{}`` and routes to LEGACY (classic CPIC) even
+    # when the scanner left a confirmed verdict on the node.  Operators
+    # pin this via GUI ctx-menu / scripting / REST / MCP when they want
+    # a wsRFC-capable host kept on CPIC permanently.
+    if bool(getattr(node, "wsrfc_disabled", False)):
+        return {}
+
     host = port = path = ""
+    # PR 5f — also return the actual WS scheme so the caller's operator
+    # log can show the TRUE transport (ws:// vs wss://) instead of a
+    # hardcoded "wss://" literal.  Resolution matches host/port/path:
+    #   (1) full-URL override    → URL's scheme
+    #   (2) bare-path override   → scanner verdict, else "wss"
+    #   (3) scanner-verdict only → wsrfc_info["scheme"], else "wss"
+    #   (4) empty fallback       → "wss" (safe default — tls_verify default
+    #                              is True; caller discards the whole dict
+    #                              when host/port/path missing anyway).
+    ws_scheme = ""
     if override:
         if "://" in override:
             # Full URL override — host, port and path all come from it.
@@ -386,6 +406,7 @@ def _wsrfc_params_for(node) -> dict:
                     host = u.hostname
                     port = u.port or (443 if u.scheme in ("https", "wss") else 80)
                     path = u.path or "/sap/bc/rfc"
+                    ws_scheme = "wss" if (u.scheme or "").lower() in ("https", "wss") else "ws"
             except Exception as e:
                 logger.debug(
                     f"wsrfc override parse failed ({override!r}): {e}; "
@@ -397,6 +418,7 @@ def _wsrfc_params_for(node) -> dict:
                     getattr(node, "ip", "") or
                     getattr(node, "hostname", ""))
             port = int(info.get("port") or 443)
+            ws_scheme = (info.get("scheme") or "").strip().lower() or "wss"
     elif available and info.get("host") and info.get("port"):
         # Scanner found a reachable endpoint; use it verbatim.  The
         # endpoint_url field is just the formatted summary — ``host +
@@ -406,6 +428,7 @@ def _wsrfc_params_for(node) -> dict:
         host = info.get("host", "") or getattr(node, "ip", "")
         port = int(info.get("port") or 0)
         path = info.get("path") or "/sap/bc/rfc"
+        ws_scheme = (info.get("scheme") or "").strip().lower() or "wss"
 
     if not (host and port and path):
         return {}
@@ -414,6 +437,12 @@ def _wsrfc_params_for(node) -> dict:
         "wsport": int(port),
         "ws_path": path,
         "ws_tls_verify": tls_verify,
+        # PR 5f — NOT a saprfclib kwarg; the caller MUST pop this key
+        # before passing the dict to saprfclib.connect().  Kept here so
+        # the single source-of-truth gating helper also owns the scheme
+        # resolution (otherwise log formatters would re-parse the URL
+        # and drift).
+        "_ws_scheme": ws_scheme or "wss",
     }
 
 
@@ -613,11 +642,17 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
     wsrfc_params = _wsrfc_params_for(node)
     if not wsrfc_params:
         if prefer == "wsrfc":
+            disabled = bool(getattr(node, "wsrfc_disabled", False))
             return (WSRFC_ROUTE_ERROR,
                     "prefer='wsrfc' requested but node has no wsRFC "
-                    "endpoint (wsrfc_available={!r}, wsrfc_override={!r})"
+                    "endpoint (wsrfc_available={!r}, wsrfc_override={!r}, "
+                    "wsrfc_disabled={!r})"
                     .format(getattr(node, "wsrfc_available", False),
-                            getattr(node, "wsrfc_override", "")))
+                            getattr(node, "wsrfc_override", ""),
+                            disabled) + (
+                        " — operator opted out via wsrfc_disabled=True; "
+                        "either clear wsrfc_disabled or drop prefer='wsrfc'"
+                        if disabled else ""))
         return (WSRFC_ROUTE_LEGACY, {})
 
     if prefer == "snc":
@@ -825,9 +860,16 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
                   f"endpoint uses HTTP CONNECT proxying — SAProuter "
                   f"path NOT used for this call")
             params.pop("saprouter", None)
+        # PR 5f — pop the scheme marker before passing to saprfclib
+        # (not a valid connect() kwarg; would raise TypeError).  Keep
+        # a local copy so the operator log shows the TRUE scheme —
+        # wss:// vs ws:// — instead of the hardcoded "wss://" literal
+        # the pre-5f log emitted for every override, lying when the
+        # operator set a ``ws://`` URL.
+        _ws_scheme = (payload.pop("_ws_scheme", "wss") or "wss").lower()
         params.update(payload)
         print(f"[*] {node.sid}: WSRFC transport active "
-              f"(endpoint=wss://{payload['wshost']}:"
+              f"(endpoint={_ws_scheme}://{payload['wshost']}:"
               f"{payload['wsport']}{payload['ws_path']}, "
               f"ws_tls_verify={payload.get('ws_tls_verify', True)})")
         # Force the pure backend — see _get_pure_rfc_backend docstring.
@@ -873,9 +915,138 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
               f"posture) instead of wsRFC")
     elif route == "error":
         raise RuntimeError(f"{node.sid}: {payload}")
-    # else "legacy" — no wsRFC configured, classic CPIC path fires below.
+    else:
+        # "legacy" — no wsRFC configured (or operator opted out).  PR 5f
+        # review finding #7 fix: when ``wsrfc_disabled=True`` is the reason
+        # we landed here (scanner still names an endpoint — the opt-out
+        # just gated it out), print one proof-of-effect line so operators
+        # know the switch actually took.  The silent legacy branch pre-5f
+        # was indistinguishable from "wsRFC never detected".  Also clear
+        # any stale ``wsrfc_last_dial_error`` the operator just worked
+        # around — redundant with the REST-handler clear, kept here so
+        # a scripting / MCP toggle also unsticks the red row.
+        if bool(getattr(node, "wsrfc_disabled", False)) and \
+                bool(getattr(node, "wsrfc_available", False)):
+            print(f"[*] {node.sid}: wsRFC endpoint detected but "
+                  f"operator-disabled — routing via classic CPIC "
+                  f"(wsrfc_disabled=True)")
+            try:
+                if getattr(node, "wsrfc_last_dial_error", ""):
+                    node.wsrfc_last_dial_error = ""
+            except Exception:
+                pass
 
-    return RFCConnection(sdk_path=_sdk_path, **params)
+    conn = RFCConnection(sdk_path=_sdk_path, **params)
+    if route == "wsrfc":
+        # PR 5f — force-eager the wsRFC dial here so TLS / network errors
+        # surface at the seam (where we know it's wsRFC), not inside the
+        # caller's ``with`` block (where they'd see a bare RFCError and
+        # not know whether to toggle wsRFC-side knobs or CPIC-side knobs).
+        # Stamp the error onto ``node.wsrfc_last_dial_error`` so the GUI
+        # detail panel can surface it without the operator grepping the log.
+        #
+        # NO auto-fallback to classic CPIC on failure — that would downgrade
+        # a secret-bearing request (project memory ``btp_tls_certifi_238``:
+        # "never auto-downgrade TLS on secret-bearing request").  The
+        # re-raised error names the three operator remedies so a self-signed
+        # lab cert isn't a dead-end.
+        #
+        # Catch both the raw SSL/network exceptions (when something ever
+        # raises them directly) AND the pure backend's ``RFCError`` wrap
+        # (``modules/protocols/sap_rfc_pure.py:280`` catches every non-
+        # ``SapRfcError`` exception and re-raises as
+        # ``RFCError("saprfclib connect failed: <orig>")``) — which is
+        # what the SSL / network failures reach us as via the lab repro
+        # at 192.168.2.209:8080 when saprfclib tries to TLS-wrap a plain
+        # ``ws://`` endpoint.
+        # sap_rfc_pure is always importable (pure Python, no optional deps),
+        # so the lazy import is safe; the try/except is a belt-and-braces
+        # guard against a hypothetical refactor that moves the class.
+        try:
+            from sap_rfc_pure import RFCError as _RFCError
+        except Exception:
+            _RFCError = type("_RFCError_placeholder", (Exception,), {})
+        # PR 5f review finding #8 fix: narrow the catch to transport-level
+        # failures only.  The pure backend at ``sap_rfc_pure.py:280`` wraps
+        # non-``SapRfcError`` exceptions (SSL/network) as a GENERIC
+        # ``RFCError(f"saprfclib connect failed: ...")``, while real
+        # SAP-layer errors become SUBCLASSES (``LogonError``,
+        # ``CommunicationError``, …) via ``_translate_exception``.  Catching
+        # all ``RFCError`` would wrap a bad-password LogonError with
+        # misleading "Trust wsRFC cert / Disable wsRFC" remedies that
+        # don't address the real cause.  We filter inside the handler:
+        # only ``type(e) is _RFCError`` AND the sentinel prefix counts as
+        # transport failure; subclasses re-raise unwrapped.
+        _wsrfc_catch = (_ssl.SSLError, ConnectionError, OSError,
+                        _socket.timeout, TimeoutError, _RFCError)
+        _open = getattr(conn, "open", None)
+        if _open is None:
+            # Test fixtures (e.g. ``_CapturingFakeRFCConn``) ship a bare
+            # object without lifecycle methods — nothing to eager-dial, and
+            # the caller doesn't ``with`` on them.  Skip the eager-dial
+            # guard; the ``_wsrfc_last_dial_error = ""`` clear below is
+            # the only side-effect we still want.
+            try:
+                node.wsrfc_last_dial_error = ""
+            except Exception:
+                pass
+            return conn
+        try:
+            _open()
+        except _wsrfc_catch as e:
+            # Subclass of RFCError (LogonError / CommunicationError /
+            # ExternalRuntimeError / ExternalAuthorizationError / …) is
+            # an SAP-layer error, not a transport failure — re-raise
+            # unwrapped so the operator sees the real cause (e.g. "name
+            # or password incorrect") instead of our wsRFC-specific
+            # remedy list.  Stamp the error on the node either way so
+            # the GUI still surfaces it.
+            if isinstance(e, _RFCError) and (
+                    type(e) is not _RFCError
+                    or not str(e).startswith("saprfclib connect failed")):
+                try:
+                    node.wsrfc_last_dial_error = f"{type(e).__name__}: {e}"
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise
+            etext = f"{type(e).__name__}: {e}"
+            try:
+                node.wsrfc_last_dial_error = etext
+            except Exception:
+                pass  # test fixtures may pass a mock without the field
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"{node.sid}: wsRFC dial failed ({etext}).\n"
+                f"  wsRFC is the default transport when the scanner finds "
+                f"/sap/bc/rfc on this node.  SAPMAP does NOT auto-fall-back "
+                f"to classic CPIC on this error (would downgrade a "
+                f"secret-bearing request; see project memory "
+                f"btp_tls_certifi_238).  Operator remedies, pick one:\n"
+                f"  (a) GUI ctx-menu → 'Trust wsRFC cert for this host' "
+                f"(disables TLS verify — lab self-signed certs only; "
+                f"REST: POST /api/node/{node.sid}/set_wsrfc_override "
+                f"with wsrfc_tls_verify=false).\n"
+                f"  (b) GUI ctx-menu → 'Disable wsRFC for this host' "
+                f"(pins this node on classic CPIC permanently; REST: POST "
+                f"/api/node/{node.sid}/set_wsrfc_override with "
+                f"wsrfc_disabled=true).\n"
+                f"  (c) Set wsrfc_override to a different URL "
+                f"(e.g. wss:// on another ICM port with a trusted cert)."
+            ) from e
+        else:
+            # Dial succeeded — clear any stale error from a previous attempt.
+            try:
+                node.wsrfc_last_dial_error = ""
+            except Exception:
+                pass
+    return conn
 
 
 # ---------------------------------------------------------------------------
