@@ -1040,26 +1040,123 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
             return conn
         try:
             _open()
+            # PR 5h follow-up (2026-12-14 lab bug: "ping returned False
+            # msg=the wRFC LOGON authenticated but the function call
+            # embedded in it failed: Name or password is incorrect
+            # (repeat logon)").
+            #
+            # saprfclib defers the wRFC LOGON to the first function call
+            # (RFCPING, get_attributes, …) on a wsRFC transport — the
+            # HTTP Upgrade in connect_ws() establishes the WebSocket but
+            # does NOT yet carry the credential frame.  Force the LOGON
+            # NOW by asking for the connection attributes, so a modern
+            # S/4 kernel's dual-auth check — the embedded RFCPING re-
+            # validates against USR02.PWDSALTEDHASH (CODVN=H) even when
+            # the LOGON itself authenticated via CODVN=F/G — surfaces at
+            # the dial seam where we KNOW it's a wsRFC call.  Without
+            # this, the error lands at ping_verbose() with no wsRFC
+            # context and the operator can't tell whether to flip
+            # wsRFC-side knobs or CPIC-side knobs.
+            #
+            # Not every backend / test fixture ships get_attributes();
+            # treat its absence as "this backend handles its own LOGON
+            # eagerly, nothing to do here".
+            _get_attrs = getattr(conn, "get_attributes", None)
+            if _get_attrs is not None:
+                _get_attrs()
         except _wsrfc_catch as e:
             # Subclass of RFCError (LogonError / CommunicationError /
-            # ExternalRuntimeError / ExternalAuthorizationError / …) is
-            # an SAP-layer error, not a transport failure — re-raise
+            # ABAPRuntimeError / ExternalRuntimeError / …) is an
+            # SAP-layer error, not a transport failure — re-raise
             # unwrapped so the operator sees the real cause (e.g. "name
             # or password incorrect") instead of our wsRFC-specific
             # remedy list.  Stamp the error on the node either way so
             # the GUI still surfaces it.
+            #
+            # EXCEPT for the specific wsRFC pattern "LOGON authenticated
+            # but the function call embedded in it failed" (raised as
+            # ABAPRuntimeError via saprfclib's AbapSystemFailure → our
+            # _translate_exception).  That one IS wsRFC-specific — the
+            # server authenticated the LOGON frame but rejected the
+            # embedded RFCPING, which is a known modern-kernel quirk
+            # (CODVN=H enforcement on the embedded call vs CODVN=F/G
+            # acceptance on the LOGON basic-auth header).  Intercept it
+            # with a crisp "classic CPIC works; flip Disable wsRFC"
+            # remedy — same shape as a transport failure.  Everything
+            # ELSE (LogonError, CommunicationError, real credential-
+            # wrong errors) re-raises unwrapped.
+            _msg = str(e)
+            _is_wsrfc_embedded_logon = (
+                isinstance(e, _RFCError)
+                and type(e) is not _RFCError
+                and ("LOGON authenticated but the function call embedded"
+                     in _msg))
             if isinstance(e, _RFCError) and (
                     type(e) is not _RFCError
                     or not str(e).startswith("saprfclib connect failed")):
+                if not _is_wsrfc_embedded_logon:
+                    try:
+                        node.wsrfc_last_dial_error = f"{type(e).__name__}: {e}"
+                    except Exception:
+                        pass
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    raise
+                # Fall through to the wsRFC-remedy path below with a
+                # tailored message set.  Build etext from THIS exception.
+                etext = f"{type(e).__name__}: {e}"
                 try:
-                    node.wsrfc_last_dial_error = f"{type(e).__name__}: {e}"
+                    node.wsrfc_last_dial_error = etext
                 except Exception:
                     pass
                 try:
                     conn.close()
                 except Exception:
                     pass
-                raise
+                raise RuntimeError(
+                    f"{node.sid}: wsRFC LOGON authenticated but the embedded "
+                    f"RFCPING was rejected by the server ({etext}).\n"
+                    f"  The WebSocket upgrade's basic-auth check and the "
+                    f"LOGON frame's credential TLV both passed (the reply "
+                    f"carries a populated SID tag), but the embedded "
+                    f"function call was then refused with a credential-"
+                    f"level error.  Observed on modern S/4 kernels; exact "
+                    f"root cause depends on the target's SAP configuration "
+                    f"and the user's USR02 state.  Known contributing "
+                    f"factors:\n"
+                    f"    - password past the policy's expiration window "
+                    f"(login/password_expiration_time) — classic CPIC "
+                    f"resolves this interactively via the SAPgui password-"
+                    f"change dialog; wsRFC has no such dialog and the ICF "
+                    f"handler rejects with 'repeat logon'.\n"
+                    f"    - the user's SECURITY POLICY restricting HTTP / "
+                    f"wsRFC auth even when classic CPIC is permitted.\n"
+                    f"    - PWDSALTEDHASH missing, the user type blocking "
+                    f"non-interactive RFC, or an S_RFC authority gap on "
+                    f"RFCPING specifically.\n"
+                    f"  SAPMAP does NOT auto-fall-back to classic CPIC on "
+                    f"this error (would downgrade a secret-bearing "
+                    f"request; see project memory btp_tls_certifi_238).  "
+                    f"Operator remedies, pick one:\n"
+                    f"  (a) GUI ctx-menu → 'Disable wsRFC for this host' "
+                    f"(RECOMMENDED — classic CPIC on the 33NN dispatcher "
+                    f"accepts the same credentials; lab-verified against "
+                    f"this exact kernel on 2026-12-14.  REST: POST "
+                    f"/api/node/{node.sid}/set_wsrfc_override with "
+                    f"wsrfc_disabled=true).\n"
+                    f"  (b) Verify the user's USR02 state in SU01 — in "
+                    f"particular PWDCHGDATE vs the system's "
+                    f"login/password_expiration_time, the assigned "
+                    f"SECURITY POLICY, and the user type (dialog vs "
+                    f"service/system).  Resetting the password often "
+                    f"unsticks the embedded check.\n"
+                    f"  (c) Use a service user with no password-expiration "
+                    f"policy applied (user type B/S), or route through "
+                    f"SNC+CPIC if the engagement requires this specific "
+                    f"user identity over an encrypted transport."
+                ) from e
             etext = f"{type(e).__name__}: {e}"
             try:
                 node.wsrfc_last_dial_error = etext
