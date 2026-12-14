@@ -528,6 +528,13 @@ def test_get_connection_wsrfc_embedded_logon_failure_gets_crisp_remedy(monkeypat
     Before this fix, the error landed at ``ping_verbose`` with no wsRFC
     context, telling the operator nothing about WHY wsRFC failed when
     classic CPIC works with the same creds.
+
+    The error message does NOT commit to a single root cause — the lab
+    screenshot from USR02 disconfirmed the initial CODVN=H hypothesis
+    (joris had CODVN=H populated and classic CPIC accepted it), so the
+    message instead names a short list of contributing factors
+    (password expiration, security policy, user type, PWDSALTEDHASH
+    state) and lets the operator diagnose via SU01.
     """
     from sap_rfc_pure import ABAPRuntimeError
     # Simulate the exact server message saprfclib surfaces when the
@@ -549,10 +556,11 @@ def test_get_connection_wsrfc_embedded_logon_failure_gets_crisp_remedy(monkeypat
     # Names the Disable-wsRFC remedy as RECOMMENDED (lab-verified).
     assert "Disable wsRFC" in msg
     assert "RECOMMENDED" in msg
-    # Points at the CODVN=H vs CODVN=F/G root cause so the operator
-    # understands why one transport works and the other doesn't.
-    assert "CODVN=H" in msg
-    assert "PWDSALTEDHASH" in msg
+    # Names the honest list of contributing factors (not a single
+    # root cause — the CODVN=H hypothesis was disconfirmed by a
+    # 2026-12-14 lab screenshot where the user had CODVN=H populated).
+    assert "password_expiration_time" in msg or "expiration" in msg.lower()
+    assert "SECURITY POLICY" in msg or "SU01" in msg
     # Still names the fail-closed posture — no auto-fallback.
     assert "btp_tls_certifi_238" in msg or "downgrade" in msg.lower()
     # Stamped on the node so the GUI still surfaces it.
