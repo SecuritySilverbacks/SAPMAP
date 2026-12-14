@@ -22541,7 +22541,36 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 if selected.get("ms") and not is_router:
                     try:
                         print(f"[*] {node.sid}: check_ms_betrusted")
-                        sapmap_scanner.check_ms_betrusted(node)
+                        found = sapmap_scanner.check_ms_betrusted(node)
+                        # Mirror the standalone handler's verdict print
+                        # (sapmap_gui.py :9715-9728) so Scan All doesn't
+                        # fall silent when the probe returns anything
+                        # other than VULNERABLE.  Without this the
+                        # operator sees no verdict at all — e.g. when
+                        # the MS server's source-IP cache deduplicates a
+                        # recent probe reply (lab 2026-12-14, port 3901).
+                        if not found:
+                            print(f"[*] {node.sid}: MS internal port not "
+                                  f"found/reachable (probe may be cached "
+                                  f"if another MS check fired in the "
+                                  f"last ~60s — re-run standalone to "
+                                  f"force a fresh reply)")
+                        elif node.ms_vulnerable:
+                            print(f"[+] {node.sid}: MS port {node.ms_port} "
+                                  f"VULNERABLE — betrusted attack possible!")
+                        elif node.ms_secure_comms_required:
+                            print(f"[+] {node.sid}: MS port {node.ms_port} "
+                                  f"requires TLS / SystemPKI "
+                                  f"(system/secure_communication = ON) — "
+                                  f"betrusted attack CLOSED at the wire "
+                                  f"layer.  Kernel vuln may still be "
+                                  f"present but SAPMAP has no SystemPKI "
+                                  f"client certificate signed by this "
+                                  f"landscape's CA, so we cannot complete "
+                                  f"the TLS handshake to reach the MS.")
+                        elif node.ms_acl_protected:
+                            print(f"[~] {node.sid}: MS port {node.ms_port} "
+                                  f"reachable but ACL-protected")
                     except Exception as e:
                         print(f"[-] {node.sid}: check_ms failed: {e}")
                     if sapmap_stop.is_stop_requested():
