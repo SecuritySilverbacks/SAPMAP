@@ -346,7 +346,8 @@ def test_snc_params_are_stripped_from_wsrfc_backend_call(monkeypatch):
     leaked_snc = [k for k in captured if k.startswith("snc_")]
     assert not leaked_snc, (
         f"SNC params LEAKED into the wsRFC backend call: {leaked_snc} — "
-        f"_get_connection must strip them (sapmap_rfc.py:673-674)."
+        f"_get_connection must strip them (SNC-strip branch of "
+        f"_wsrfc_resolve_route route=='wsrfc')."
     )
     # wsRFC kwargs ARE expected in the strip case
     assert "wshost" in captured
@@ -374,7 +375,8 @@ def test_saprouter_is_stripped_from_wsrfc_backend_call(monkeypatch):
     captured = _CapturingFakeRFCConn.last_kwargs
     assert "saprouter" not in captured, (
         "saprouter LEAKED into the wsRFC backend call — "
-        "_get_connection must strip it (sapmap_rfc.py:680)."
+        "_get_connection must strip it (SAProuter-strip branch of "
+        "_wsrfc_resolve_route route=='wsrfc')."
     )
     assert "wshost" in captured
 

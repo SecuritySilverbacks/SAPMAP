@@ -552,6 +552,92 @@ def _norm_instance_nr(value) -> str:
     return str(value).strip().zfill(2)
 
 
+# Routes returned by ``_wsrfc_resolve_route``.  Named constants so the
+# gating decisions stay greppable across the seam + ticket-replay + any
+# future consumers (see memory wsrfc_305_detection).
+WSRFC_ROUTE_WSRFC = "wsrfc"
+WSRFC_ROUTE_LEGACY = "legacy"
+WSRFC_ROUTE_CPIC_FALLBACK_VIA_ROUTER = "cpic_fallback_via_router"
+WSRFC_ROUTE_SNC_OVERRIDE = "snc_override"
+WSRFC_ROUTE_ERROR = "error"
+
+
+def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
+    """Decide the transport for an authenticated RFC call to ``node``.
+
+    Returns a ``(route, payload)`` tuple where ``route`` is one of:
+
+    * ``"wsrfc"`` — go wsRFC.  ``payload`` is the dict of ``wshost`` /
+      ``wsport`` / ``ws_path`` / ``ws_tls_verify`` kwargs to merge into
+      the backend call.  Callers must force the pure backend (NW RFC
+      SDK < 7.53 lacks wsRFC).
+    * ``"legacy"`` — no wsRFC configured on this node; the classic CPIC
+      path takes over.  ``payload`` is ``{}``.
+    * ``"cpic_fallback_via_router"`` — PR 1's scanner found wsRFC through
+      a SAProuter tunnel (``wsrfc_info["via_saprouter"]``), but
+      ``saprfclib`` can't tunnel wsRFC through SAProuter — a direct dial
+      would silently bypass the router and fail.  Fall back to classic
+      CPIC with SAProuter intact.  ``payload`` is ``{}``.  Escape hatches:
+      an explicit ``wsrfc_override`` (operator vouches for the endpoint)
+      or ``prefer="wsrfc"`` (dispatch-ladder opt-in, PR 5b) still force
+      the direct wsRFC route.
+    * ``"snc_override"`` — operator forced the SNC branch via
+      ``prefer="snc"`` (PR 5b).  wsRFC never fires; SNC + SAProuter stay
+      in the classic-CPIC params.  ``payload`` is ``{}``.
+    * ``"error"`` — ``payload`` is a human-readable reason.  Current
+      causes: ``prefer="wsrfc"`` requested but the node has no endpoint
+      configured; scanner tagged ``via_saprouter`` but the node has no
+      ``saprouter`` prefix to fall back through.  Callers raise.
+
+    The ``prefer`` argument is a transport-layer hint distinct from
+    ``execute_os_command``'s CHANNEL-layer ``prefer``.  Accepted values
+    are ``""`` (default), ``"wsrfc"`` (hard-require wsRFC — fail-closed
+    on empty params), and ``"snc"`` (skip wsRFC branch even when a
+    scanner verdict is present).  PR 5a honours ``""`` (today's
+    behaviour) and the via_saprouter fallback; PR 5b wires ``"snc"`` /
+    ``"wsrfc"`` through the authed seam.
+    """
+    wsrfc_params = _wsrfc_params_for(node)
+    if not wsrfc_params:
+        if prefer == "wsrfc":
+            return (WSRFC_ROUTE_ERROR,
+                    "prefer='wsrfc' requested but node has no wsRFC "
+                    "endpoint (wsrfc_available={!r}, wsrfc_override={!r})"
+                    .format(getattr(node, "wsrfc_available", False),
+                            getattr(node, "wsrfc_override", "")))
+        return (WSRFC_ROUTE_LEGACY, {})
+
+    if prefer == "snc":
+        return (WSRFC_ROUTE_SNC_OVERRIDE, {})
+
+    # PR 5a asymmetry guard: PR 1's scanner can tunnel the WS Upgrade
+    # over SAProuter NI_RAW_IO talk_mode=1, but saprfclib's wsRFC client
+    # wants an HTTP CONNECT proxy — a direct dial would silently bypass
+    # the router and fail.  Fall back to classic CPIC when the scanner
+    # tagged the endpoint as reached-via-router AND the operator has a
+    # saprouter on the node.  Operator opt-outs: explicit wsrfc_override
+    # (vouches for a public-reachable endpoint) and prefer="wsrfc"
+    # (dispatch-ladder opt-in).
+    wsrfc_info = getattr(node, "wsrfc_info", None) or {}
+    via_router = bool(wsrfc_info.get("via_saprouter"))
+    has_override = bool((getattr(node, "wsrfc_override", "") or "").strip())
+    if via_router and prefer != "wsrfc" and not has_override:
+        # Strip-match for symmetry with has_override — a whitespace-only
+        # saprouter is as useless as an empty one.
+        if (getattr(node, "saprouter", "") or "").strip():
+            return (WSRFC_ROUTE_CPIC_FALLBACK_VIA_ROUTER, {})
+        # Tagged via_saprouter but no saprouter on the node — fail-closed
+        # rather than attempting the futile direct dial.  Common cause:
+        # scan-wide router prefix never landed on the per-node field.
+        return (WSRFC_ROUTE_ERROR,
+                "wsRFC was scanned via SAProuter tunnel but node has no "
+                "saprouter prefix to fall back through — either set "
+                "node.saprouter, clear wsrfc_info['via_saprouter'], or "
+                "pass prefer='wsrfc' to force the direct dial")
+
+    return (WSRFC_ROUTE_WSRFC, wsrfc_params)
+
+
 def _get_connection(node: SAPNode, creds: Credentials = None,
                      host_override: str = ""):
     """Create an RFC connection to a node using credentials.
@@ -653,15 +739,16 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
         #print(f"[*] {node.sid}: SNC params NOT added to connection "
         #      f"(missing: {', '.join(missing)})")
 
-    # WebSocket RFC (issue #305): when the operator pinned an endpoint via
-    # ``node.wsrfc_override`` OR the scanner confirmed one on
-    # ``node.wsrfc_info``, route the connection over WSS/WS instead of the
-    # classic 33NN gateway.  Mutually exclusive with SNC (CPIC-layer crypto)
-    # and SAProuter (different proxy model): warn-and-skip rather than
-    # silently drop params.  ``saprfclib`` has native wsRFC since 0.2.0;
-    # NW RFC SDK < 7.53 lacks it, so this branch forces the pure backend.
-    wsrfc_params = _wsrfc_params_for(node)
-    if wsrfc_params:
+    # WebSocket RFC (issue #305): route the connection over WSS/WS instead
+    # of the classic 33NN gateway when ``_wsrfc_resolve_route`` says so.
+    # The helper consolidates the three gating decisions the seam used to
+    # inline — operator override vs scanner verdict (via ``_wsrfc_params_for``),
+    # wsRFC-vs-SAProuter asymmetry (via_saprouter tag), and the SNC / plain
+    # fall-through — so that siblings (``rfc_check_credentials``,
+    # ``rfc_replay_ticket``, …) can make the identical decision without
+    # duplicating the logic.
+    route, payload = _wsrfc_resolve_route(node)
+    if route == "wsrfc":
         # SNC + wsRFC: saprfclib says "wshost takes precedence".  Warn
         # so the SNC posture classifier isn't silently misled.
         _snc_keys = [k for k in list(params) if k.startswith("snc_")]
@@ -678,13 +765,29 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
                   f"endpoint uses HTTP CONNECT proxying — SAProuter "
                   f"path NOT used for this call")
             params.pop("saprouter", None)
-        params.update(wsrfc_params)
+        params.update(payload)
         print(f"[*] {node.sid}: WSRFC transport active "
-              f"(endpoint=wss://{wsrfc_params['wshost']}:"
-              f"{wsrfc_params['wsport']}{wsrfc_params['ws_path']}, "
-              f"ws_tls_verify={wsrfc_params.get('ws_tls_verify', True)})")
+              f"(endpoint=wss://{payload['wshost']}:"
+              f"{payload['wsport']}{payload['ws_path']}, "
+              f"ws_tls_verify={payload.get('ws_tls_verify', True)})")
         # Force the pure backend — see _get_pure_rfc_backend docstring.
         RFCConnection = _get_pure_rfc_backend()
+    elif route == "cpic_fallback_via_router":
+        # Scanner saw wsRFC through a SAProuter tunnel (NI_RAW_IO
+        # talk_mode=1) but saprfclib's wsRFC client wants an HTTP CONNECT
+        # proxy, not NI_ROUTE — so a direct wsRFC dial would bypass the
+        # router and fail.  Fall back to classic CPIC with the saprouter
+        # kwarg intact.  Operator opt-outs: wsrfc_override (operator
+        # vouches for a public endpoint reachable without the router) or
+        # prefer="wsrfc" (dispatch-ladder opt-in once PR 5b lands the
+        # operator-facing kwarg).
+        print(f"[!] {node.sid}: WSRFC was discovered via SAProuter tunnel "
+              f"but authenticated wsRFC cannot tunnel through SAProuter "
+              f"(saprfclib wants HTTP CONNECT, not NI_ROUTE) — falling "
+              f"back to classic CPIC through the router")
+    elif route == "error":
+        raise RuntimeError(f"{node.sid}: {payload}")
+    # else "legacy" — no wsRFC configured, classic CPIC path fires below.
 
     return RFCConnection(sdk_path=_sdk_path, **params)
 

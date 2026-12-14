@@ -3184,6 +3184,11 @@ def check_wsrfc_endpoint(node: SAPNode, *,
             best = r
             break   # first confirmed hit wins
 
+    # PR 5a (#305): tag HOW the probe was dialled so the authed-call seam
+    # can avoid the SAProuter-vs-wsRFC asymmetry (saprfclib can't tunnel
+    # wsRFC through SAProuter, but the scanner can — NI_RAW_IO talk_mode=1).
+    via_saprouter = bool(saprouter)
+
     if best is not None:
         tls = best.get("tls") or {}
         headers = best.get("headers") or {}
@@ -3205,10 +3210,13 @@ def check_wsrfc_endpoint(node: SAPNode, *,
             "candidates_tried": len(attempts_record),
             "attempts": attempts_record,
             "override_used": override_short_circuit,
+            "via_saprouter": via_saprouter,
+            "saprouter_prefix": saprouter if via_saprouter else "",
             "error": "",
         }
         if verbose:
-            print(f"[+] {node.sid}: wsRFC CONFIRMED at {best['endpoint_url']}")
+            print(f"[+] {node.sid}: wsRFC CONFIRMED at {best['endpoint_url']}"
+                  f"{' (via SAProuter)' if via_saprouter else ''}")
     else:
         # Promote the most informative negative classification.
         _rank = {"upgrade_invalid_accept": 4, "upgrade_denied": 3,
@@ -3223,6 +3231,8 @@ def check_wsrfc_endpoint(node: SAPNode, *,
             "candidates_tried": len(attempts_record),
             "attempts": attempts_record,
             "override_used": override_short_circuit,
+            "via_saprouter": via_saprouter,
+            "saprouter_prefix": saprouter if via_saprouter else "",
             "error": (pick or {}).get("error", ""),
         }
         if verbose:

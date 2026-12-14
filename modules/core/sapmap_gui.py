@@ -576,6 +576,23 @@ def find_wsrfc_route_for_node(state, target_node) -> dict:
     if not ws_params:
         return None
 
+    # PR 5a asymmetry guard: if the scanner reached wsRFC only via a
+    # SAProuter tunnel (NI_RAW_IO talk_mode=1) and the operator didn't
+    # pin a public endpoint via wsrfc_override, a direct wsRFC dial from
+    # the dispatcher would bypass the router and fail opaquely — the
+    # exact asymmetry PR 5's _wsrfc_resolve_route closes at the
+    # connection seam.  Mirror that guard HERE so the dispatch-ladder
+    # (execute_os_command → _wsrfc_route_override → _get_connection)
+    # falls through to the CPIC+SAProuter path instead of silently
+    # getting a wsRFC route it cannot reach.  Operator opt-outs are the
+    # same: a real wsrfc_override (full URL or path) or an upstream
+    # prefer="wsrfc" (dispatch-ladder honours the kwarg when PR 5b
+    # threads it through).
+    wsrfc_info = getattr(target_node, "wsrfc_info", None) or {}
+    override = (getattr(target_node, "wsrfc_override", "") or "").strip()
+    if wsrfc_info.get("via_saprouter") and not override:
+        return None
+
     # Find a credential that works on this target.  Prefer an
     # explicitly ``verified`` Credentials entry (operator confirmed OR
     # an earlier check_credentials proved it); fall back to a
