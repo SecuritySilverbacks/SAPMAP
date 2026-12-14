@@ -259,6 +259,132 @@ def test_ctx_menu_enable_wsrfc_toasts_on_flip():
     assert "wsRFC opt-in OFF for" in src
 
 
+# ---------------------------------------------------------------------------
+# (5b) PR 5g follow-up (2026-12-14 lab bug) — mutex invariant across every
+# surface.  Enable→Disable→Enable was leaving both wsrfc_opt_in=True and
+# wsrfc_disabled=True in the stored state, so the detail-panel dispatchRow
+# kept reporting "pinned on classic CPIC (hard-off)".  The fix:
+#   - ctx-menu Enable  anchors on EFFECTIVE dispatch state + co-clears
+#                      wsrfc_disabled  (single-click recovery for legacy
+#                      (T,T) nodes loaded from pre-fix .sapmap files).
+#   - ctx-menu Disable  anchors on stored wsrfc_disabled + co-clears
+#                      wsrfc_opt_in.
+#   - Set-WSRFC-Override modal: non-empty URL save co-clears wsrfc_disabled
+#                      (pinning an override is an implicit opt-in).
+#   - Scripting _map_step: when only one flag is set ON, co-write the paired
+#                      False.  Honor both-set verbatim (explicit intent).
+#   - MCP configure_system: same, per branch, so sequential calls can't drift.
+# ---------------------------------------------------------------------------
+
+def test_ctx_menu_enable_wsrfc_clears_hard_off_mutex():
+    """Flipping opt-in ON must simultaneously clear ``wsrfc_disabled``,
+    otherwise Disable→Enable leaves both flags True and the detail-panel
+    dispatchRow keeps reporting "pinned on classic CPIC (hard-off)"."""
+    src = _HTML_PATH.read_text()
+    # Enable ON branch sends both fields.
+    assert "{ wsrfc_opt_in: true, wsrfc_disabled: false }" in src
+    # Enable OFF branch only clears opt-in (keep-if-missing semantic
+    # on wsrfc_disabled).
+    assert "{ wsrfc_opt_in: false }" in src
+
+
+def test_ctx_menu_disable_wsrfc_clears_opt_in_mutex():
+    """Symmetric mutex invariant — flipping hard-off ON must clear
+    ``wsrfc_opt_in`` so Enable→Disable→<clear hard-off> doesn't
+    silently re-route via wsRFC on a stale opt-in."""
+    src = _HTML_PATH.read_text()
+    # Disable ON branch sends both fields.
+    assert "{ wsrfc_disabled: true, wsrfc_opt_in: false }" in src
+    # Disable OFF branch only clears the hard-off.
+    assert "{ wsrfc_disabled: false }" in src
+
+
+def test_ctx_menu_enable_anchors_on_effective_dispatch_state():
+    """Legacy ``.sapmap`` files written before the mutex fix can load
+    with (opt_in=True, disabled=True); the effective dispatch is
+    hard-off.  Anchoring ``next`` on the stored opt_in flag alone
+    reads True and flips to OFF — the opposite of what the operator
+    just asked for.  Pin the effective-state anchor."""
+    src = _HTML_PATH.read_text()
+    assert "const effectivelyOn = _optIn && !_disabled;" in src
+    assert "const next = !effectivelyOn;" in src
+
+
+def test_wsrfc_override_modal_clears_hard_off_on_url_pin():
+    """Pinning a non-empty override URL in the Set-WSRFC-Override
+    modal is an implicit opt-in gesture.  If the node is in
+    ``wsrfc_disabled=True``, the dispatcher's hard-off gate silently
+    nullifies the pinned URL.  The modal save must co-clear hard-off
+    whenever a non-empty URL is being saved.  An empty-URL save
+    (clearing the override) leaves hard-off alone."""
+    src = _HTML_PATH.read_text()
+    # The body is built conditionally on val non-empty.
+    assert ("const body = { wsrfc_override: val, wsrfc_tls_verify: !insecure };"
+            in src)
+    assert "if (val) {\n    body.wsrfc_disabled = false;\n  }" in src
+
+
+def test_scripting_set_wsrfc_override_enforces_mutex():
+    """Parity across surfaces — a scripted engagement that sets
+    ``wsrfc_opt_in: true`` without an explicit ``wsrfc_disabled``
+    must have ``wsrfc_disabled: False`` co-written, otherwise a stale
+    pre-step hard-off keeps the dispatch on classic CPIC.  Symmetric
+    for the hard-off direction.  If the author sets BOTH in the same
+    step, honor each verbatim (explicit intent)."""
+    import importlib
+    try:
+        import sapmap_script as _ss
+    except ImportError:
+        _ss = importlib.import_module("modules.automation.sapmap_script")
+
+    # opt_in=True → auto-include wsrfc_disabled=False
+    _m, _p, body, _ = _ss._map_step({
+        "action": "set_wsrfc_override", "target": "S4H",
+        "wsrfc_opt_in": True,
+    })
+    assert body.get("wsrfc_opt_in") is True
+    assert body.get("wsrfc_disabled") is False
+
+    # wsrfc_disabled=True → auto-include wsrfc_opt_in=False
+    _m, _p, body, _ = _ss._map_step({
+        "action": "set_wsrfc_override", "target": "S4H",
+        "wsrfc_disabled": True,
+    })
+    assert body.get("wsrfc_disabled") is True
+    assert body.get("wsrfc_opt_in") is False
+
+    # Both set explicitly → honored verbatim (no override).
+    _m, _p, body, _ = _ss._map_step({
+        "action": "set_wsrfc_override", "target": "S4H",
+        "wsrfc_opt_in": True, "wsrfc_disabled": True,
+    })
+    assert body["wsrfc_opt_in"] is True
+    assert body["wsrfc_disabled"] is True
+
+    # Neither set → neither included (keep-if-missing semantic).
+    _m, _p, body, _ = _ss._map_step({
+        "action": "set_wsrfc_override", "target": "S4H",
+    })
+    assert "wsrfc_opt_in" not in body
+    assert "wsrfc_disabled" not in body
+
+
+def test_mcp_configure_system_enforces_mutex():
+    """MCP ``configure_system`` sends each wsRFC flag in a SEPARATE
+    REST call, so without mutex enforcement the sequence
+    ``configure_system(wsrfc_disabled='true')`` then
+    ``configure_system(wsrfc_opt_in='true')`` could leave the stored
+    pair at (True, True).  Pin that each hot branch co-writes the
+    paired False when the other kwarg is not set in the SAME call."""
+    src = (Path(__file__).resolve().parent.parent / "modules" /
+           "mcp" / "sapmap_mcp_server.py").read_text()
+    # The hot branch co-writes the paired False.
+    assert 'if d and not wsrfc_opt_in:' in src
+    assert 'body["wsrfc_opt_in"] = False' in src
+    assert 'if o and not wsrfc_disabled:' in src
+    assert 'body["wsrfc_disabled"] = False' in src
+
+
 def test_credential_modal_banner_fourth_state_opt_in_required():
     """PR 5g — the cred-modal banner has 4 states; the NEW 4th is the
     default (scanner found wsRFC, operator hasn't opted in)."""

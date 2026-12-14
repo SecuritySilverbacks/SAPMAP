@@ -11397,12 +11397,30 @@ async function ctxAction(action) {
     case 'enable_wsrfc': {
       // PR 5g — toggle the per-node wsRFC OPT-IN.  Default is OFF;
       // classic CPIC runs every authed RFC call unless the operator
-      // opts in here (or pins a wsrfc_override URL).  Hard-off
-      // (wsrfc_disabled=True) still wins over this.
+      // opts in here (or pins a wsrfc_override URL).
+      //
+      // PR 5g follow-up (2026-12-14 lab bug) — two concerns:
+      //   1. Anchor ``next`` on the EFFECTIVE dispatch state, not the
+      //      stored ``wsrfc_opt_in`` flag.  Effective-on = opt_in=True
+      //      AND disabled=False.  A legacy ``.sapmap`` node with both
+      //      flags True is effectively OFF (hard-off wins in
+      //      ``_wsrfc_params_for``), so a single Enable click must
+      //      flip it to effective-on — otherwise the toggle reads the
+      //      stale opt_in=True and goes OFF, contradicting the menu
+      //      label and leaving the panel reporting "pinned on classic
+      //      CPIC (hard-off)".
+      //   2. Mutex co-write: when flipping opt-in ON, clear
+      //      ``wsrfc_disabled`` so the two flags cannot both be True;
+      //      when toggling OFF, leave hard-off alone.
       const ne = (mapState.nodes || {})[sid] || {};
-      const next = !(ne.wsrfc_opt_in === true);
-      await api('POST', `node/${sid}/set_wsrfc_override`,
-                { wsrfc_opt_in: next });
+      const _optIn = (ne.wsrfc_opt_in === true);
+      const _disabled = (ne.wsrfc_disabled === true);
+      const effectivelyOn = _optIn && !_disabled;
+      const next = !effectivelyOn;
+      const payload = next
+        ? { wsrfc_opt_in: true, wsrfc_disabled: false }
+        : { wsrfc_opt_in: false };
+      await api('POST', `node/${sid}/set_wsrfc_override`, payload);
       showToast(next
         ? '&#128225; wsRFC ENABLED for ' + escHtml(sid) + ' — dispatcher will route wsRFC (if endpoint available)'
         : '&#9940; wsRFC opt-in OFF for ' + escHtml(sid) + ' — default classic CPIC',
@@ -11413,10 +11431,23 @@ async function ctxAction(action) {
       // PR 5f — toggle ``wsrfc_disabled`` for one node.  Hard-off that
       // wins over wsrfc_opt_in AND wsrfc_override.  Belt-and-braces
       // over the PR 5g default (which is already opt-in / off).
+      //
+      // PR 5g follow-up (mutex invariant, 2026-12-14): when flipping
+      // hard-off ON, co-write ``wsrfc_opt_in=False`` so Enable→Disable
+      // doesn't leave a stale opt-in that would flip the dispatch back
+      // to wsRFC the moment the operator clears hard-off again.  When
+      // clearing hard-off (next=false), we leave opt-in alone — the
+      // operator can separately toggle Enable afterward.
+      // (The toggle direction here keys on the stored flag because the
+      // EFFECTIVE "is dispatch hard-off?" state is exactly the stored
+      // ``wsrfc_disabled`` value — no separate effective-state anchor
+      // is needed, unlike the enable_wsrfc case above.)
       const nd = (mapState.nodes || {})[sid] || {};
       const next = !(nd.wsrfc_disabled === true);
-      await api('POST', `node/${sid}/set_wsrfc_override`,
-                { wsrfc_disabled: next });
+      const payload = next
+        ? { wsrfc_disabled: true, wsrfc_opt_in: false }
+        : { wsrfc_disabled: false };
+      await api('POST', `node/${sid}/set_wsrfc_override`, payload);
       // Visual confirmation (review finding #2 fix).  Both directions
       // are 'info' — neither is security-sensitive (classic CPIC is the
       // pre-PR-1 default; the opt-out is operator preference).
@@ -17605,8 +17636,21 @@ async function saveWsrfcOverride() {
       return;
     }
   }
-  await api('POST', `node/${selectedNodeSid}/set_wsrfc_override`,
-            { wsrfc_override: val, wsrfc_tls_verify: !insecure });
+  // PR 5g follow-up (2026-12-14 mutex invariant): pinning a non-empty
+  // override URL is itself an opt-in gesture (``_wsrfc_params_for``
+  // treats ``wsrfc_override`` non-empty as an implicit opt-in).  If a
+  // prior ``wsrfc_disabled=True`` is stored, the hard-off gate fires
+  // first in the dispatcher and silently nullifies the pinned URL —
+  // which then reads as "pinned on classic CPIC (hard-off)" in the
+  // detail panel, confusing the operator who thinks they just
+  // activated wsRFC.  Co-clear hard-off when a non-empty URL is being
+  // saved.  When the operator is CLEARING the override (val===""),
+  // leave hard-off alone — they haven't expressed an opt-in intent.
+  const body = { wsrfc_override: val, wsrfc_tls_verify: !insecure };
+  if (val) {
+    body.wsrfc_disabled = false;
+  }
+  await api('POST', `node/${selectedNodeSid}/set_wsrfc_override`, body);
   closeModal('wsrfc-override-modal');
   startPolling();
 }

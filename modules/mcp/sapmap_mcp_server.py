@@ -522,16 +522,29 @@ def configure_system(sid: str, system_type: str = "",
         # the same set_wsrfc_override endpoint.  Keep-if-missing semantic
         # on the handler lets us send just this field without clobbering
         # the operator's pinned URL / tls_verify flag.
+        #
+        # PR 5g follow-up (2026-12-14 mutex invariant): if the hard-off
+        # is being flipped ON and the caller did not also set opt-in in
+        # this same configure_system call, co-write ``wsrfc_opt_in=False``
+        # so the two flags cannot both be True after this call.  If the
+        # caller sets both explicitly, we honor each verbatim.
         d = wsrfc_disabled.strip().lower() in ("1", "true", "yes", "on")
+        body = {"wsrfc_disabled": d}
+        if d and not wsrfc_opt_in:
+            body["wsrfc_opt_in"] = False
         results["wsrfc_disabled"] = _api(
-            "POST", f"/api/node/{sid}/set_wsrfc_override",
-            {"wsrfc_disabled": d})
+            "POST", f"/api/node/{sid}/set_wsrfc_override", body)
     if wsrfc_opt_in:
-        # PR 5g — same coercion as wsrfc_disabled.
+        # PR 5g — same coercion as wsrfc_disabled.  Symmetric mutex:
+        # when opt-in is being flipped ON and the caller did not also
+        # set hard-off in this call, co-write ``wsrfc_disabled=False``
+        # so the detail-panel dispatchRow doesn't lie after this call.
         o = wsrfc_opt_in.strip().lower() in ("1", "true", "yes", "on")
+        body = {"wsrfc_opt_in": o}
+        if o and not wsrfc_disabled:
+            body["wsrfc_disabled"] = False
         results["wsrfc_opt_in"] = _api(
-            "POST", f"/api/node/{sid}/set_wsrfc_override",
-            {"wsrfc_opt_in": o})
+            "POST", f"/api/node/{sid}/set_wsrfc_override", body)
     return json.dumps(results)
 
 
