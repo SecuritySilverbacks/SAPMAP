@@ -517,6 +517,90 @@ def test_get_connection_logon_error_not_wrapped_as_wsrfc_tls_remedy(monkeypatch)
     assert "LogonError" in node.wsrfc_last_dial_error
 
 
+def test_get_connection_wsrfc_embedded_logon_failure_gets_crisp_remedy(monkeypatch):
+    """PR 5h follow-up (2026-12-14 lab bug): a wsRFC LOGON that
+    authenticated but whose embedded RFCPING was rejected
+    ("Name or password is incorrect (repeat logon)" from the server's
+    embedded-call auth check — ``ABAPRuntimeError`` wrapping saprfclib's
+    ``AbapSystemFailure``) must be intercepted at the dial seam with a
+    crisp "flip Disable wsRFC → classic CPIC works" remedy.
+
+    Before this fix, the error landed at ``ping_verbose`` with no wsRFC
+    context, telling the operator nothing about WHY wsRFC failed when
+    classic CPIC works with the same creds.
+    """
+    from sap_rfc_pure import ABAPRuntimeError
+    # Simulate the exact server message saprfclib surfaces when the
+    # embedded RFCPING fails after the LOGON authenticated.  Our
+    # intercept keys on the "LOGON authenticated but the function call
+    # embedded" prefix.
+    exc = ABAPRuntimeError(
+        "the wRFC LOGON authenticated but the function call embedded "
+        "in it failed: Name or password is incorrect (repeat logon)"
+    )
+    node, creds, call = _call_get_connection_with_wsrfc(monkeypatch, exc)
+    with pytest.raises(RuntimeError) as ei:
+        call()
+    msg = str(ei.value)
+    # Intercepted + reclassified — distinct from the transport-failure
+    # "wsRFC dial failed" wording.
+    assert "wsRFC LOGON authenticated" in msg
+    assert "embedded RFCPING was rejected" in msg
+    # Names the Disable-wsRFC remedy as RECOMMENDED (lab-verified).
+    assert "Disable wsRFC" in msg
+    assert "RECOMMENDED" in msg
+    # Points at the CODVN=H vs CODVN=F/G root cause so the operator
+    # understands why one transport works and the other doesn't.
+    assert "CODVN=H" in msg
+    assert "PWDSALTEDHASH" in msg
+    # Still names the fail-closed posture — no auto-fallback.
+    assert "btp_tls_certifi_238" in msg or "downgrade" in msg.lower()
+    # Stamped on the node so the GUI still surfaces it.
+    assert "ABAPRuntimeError" in node.wsrfc_last_dial_error
+
+
+def test_get_connection_wsrfc_forces_logon_via_get_attributes(monkeypatch):
+    """PR 5h follow-up — saprfclib defers the wsRFC LOGON to the first
+    function call (``_ensure_ws_session`` fires on ping / get_attributes
+    / call).  SAPMAP must force the deferred LOGON at the dial seam so
+    embedded-RFCPING errors surface with wsRFC context, not downstream
+    at ping_verbose where the operator can't tell transport from
+    credential."""
+    seen = {"open": False, "get_attributes": False}
+
+    class _LoggingConn:
+        def __init__(self, sdk_path=None, **params):
+            self.params = params
+        def open(self):
+            seen["open"] = True
+        def get_attributes(self):
+            seen["get_attributes"] = True
+            return {"sysId": "S4H"}
+        def close(self):
+            pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    node = SAPNode(sid="S4H", ip="192.168.2.209")
+    from sapmap_models import InstanceInfo, Credentials
+    node.instances = [InstanceInfo(hostname="s4hanadev", instance_nr="00",
+                                    ports={3300: "gateway", 8000: "icm_https"})]
+    node.wsrfc_available = True
+    node.wsrfc_opt_in = True
+    node.wsrfc_info = {"scheme": "wss", "host": "192.168.2.209",
+                        "port": 8000, "path": "/sap/bc/rfc"}
+    creds = Credentials(username="SAPMAP00", password="x", client="001",
+                        instance_nr="00")
+    monkeypatch.setattr(sapmap_rfc, "_get_pure_rfc_backend",
+                        lambda: _LoggingConn)
+    monkeypatch.setattr(sapmap_rfc, "_get_rfc_backend",
+                        lambda: _LoggingConn)
+    sapmap_rfc._get_connection(node, creds)
+    assert seen["open"], "wsRFC eager-dial must call open()"
+    assert seen["get_attributes"], \
+        "wsRFC eager-dial must call get_attributes() to force the deferred LOGON"
+
+
 def test_get_connection_wsrfc_disabled_clears_stale_last_dial_error(monkeypatch):
     """Review finding #5/#7 regression guard — when the operator flips
     ``wsrfc_disabled=True`` and the dispatcher takes LEGACY, any stale
