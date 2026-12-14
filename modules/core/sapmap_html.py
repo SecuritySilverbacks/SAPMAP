@@ -1646,6 +1646,12 @@ body {
       <div class="ctx-item" data-action="use_pse_as_snc" title="Use this box's looted SAPSYS.pse as our SNC client identity (#137). Only shown when a PSE from this node is in the wallet.">&#128273; Use this PSE as SNC identity</div>
       <div class="ctx-item" data-action="set_telnet_override">&#128279; Set Telnet Endpoint (SSH tunnel)</div>
       <div class="ctx-item" data-action="set_wsrfc_override" title="Set a per-node WebSocket-RFC endpoint override.  Bare path (e.g. /other/rfc) replaces the default /sap/bc/rfc.  A full URL (wss://proxy:443/alt) overrides host, port AND path — useful for reverse-proxy or BTP routing.  Empty or '-' clears.">&#128279; Set WSRFC URL Override</div>
+      <!-- PR 5f review finding #3 fix — canonical label is "Trust wsRFC
+           cert for this host" everywhere (ctx-menu, error message, docs).
+           The explanatory "(insecure toggle)" hint lives in the tooltip,
+           not the item text, so ⌘F for the error-message quote lands here. -->
+      <div class="ctx-item" data-action="trust_wsrfc_cert" title="Toggle TLS cert verification for wsRFC dials on this host (insecure toggle).  ⚠ INSECURE when off — a MITM with a bogus cert harvests credentials.  Default is fail-closed per project memory btp_tls_certifi_238; only toggle for lab self-signed certs.  PR 5f.">&#128273; Trust wsRFC cert for this host</div>
+      <div class="ctx-item" data-action="disable_wsrfc" title="Pin this node on classic CPIC permanently — the dispatcher skips wsRFC even when the scanner left a confirmed endpoint.  Use when wsRFC is detected but you want CPIC for this one node (saved in the .sapmap file, persists across reloads).  PR 5f.">&#9940; Disable wsRFC for this host</div>
     </div>
   </div>
   <div class="ctx-sep"></div>
@@ -1864,6 +1870,13 @@ body {
   <div class="modal">
     <h3>&#128273; Provide Credentials</h3>
     <div id="cred-system-info" style="font-size:12px;color:#8b949e;margin-bottom:12px"></div>
+    <!-- PR 5f — wsRFC pre-flight hint.  When the node has a confirmed
+         wsRFC endpoint, the Test / Save path will try wsRFC FIRST (not
+         classic CPIC).  A lab self-signed cert or a disabled wsRFC
+         endpoint both fail with messages that take an operator a minute
+         to decode — this banner points at the ctx-menu actions that
+         remedy either case before the first failed dial. -->
+    <div id="cred-wsrfc-banner" style="display:none;background:#1f2a3a;border-left:3px solid #58a6ff;padding:8px 10px;margin-bottom:10px;font-size:11px;color:#8b949e;border-radius:3px"></div>
     <div class="form-row">
       <label>Instance Number</label>
       <input type="text" id="cred-instance" placeholder="00" style="width:60px">
@@ -2842,6 +2855,14 @@ body {
       <label>Endpoint</label>
       <input type="text" id="wsrfc-override-input" placeholder="/sap/bc/rfc  or  wss://proxy.example:443/alt" style="width:100%">
       <span style="font-size:10px;color:#484f58;margin-top:2px;display:block">Default <code>/sap/bc/rfc</code> on the known ICM ports.  A bare path replaces the path only.  A full URL (ws[s]://host:port/path) overrides host, port and path.  Leave empty or type <code>-</code> to clear.</span>
+    </div>
+    <!-- PR 5f — TLS-verify toggle (closes the "GUI knob deferred to PR 3" item). -->
+    <div class="form-row" style="margin-top:8px">
+      <label style="display:flex;align-items:center;gap:6px;font-weight:normal;cursor:pointer">
+        <input type="checkbox" id="wsrfc-tls-insecure-input">
+        Trust wsRFC cert (disables TLS verify)
+      </label>
+      <span style="font-size:10px;color:#f0883e;margin-top:2px;display:block">&#9888; Lab self-signed certs only.  Default is fail-closed (<code>wsrfc_tls_verify=true</code>) per project memory <code>btp_tls_certifi_238</code>.  A MITM with a bogus cert harvests credentials when this is off.</span>
     </div>
     <div class="form-actions">
       <button class="btn btn-primary" onclick="saveWsrfcOverride()">Save</button>
@@ -4121,6 +4142,30 @@ function describeSapPort(port, instNr) {
     else if (formula === '3NN') p = 30000 + nn * 100 + offset;
     else continue;
     if (p === port) return desc;
+  }
+  return '';
+}
+
+// PR 5f — map a scanner-stored service slug (``'icm_https'``, ``'p4'``,
+// ``'hana_indexserver'``, …) to the canonical human description.  Used
+// to label the pills in the Open Ports section when the SCANNER-written
+// service string is available on ``inst.ports[p]``.  Prefer this over
+// ``describeSapPort`` whenever the service is known — ``describeSapPort``
+// re-derives the label from port arithmetic alone, which collapses ports
+// like 8000 (ICM HTTP base) and operator-remapped 8000 (the ICM HTTPS the
+// SAP admin pinned via ``icm/server_port_<N>``) into the same "ICM HTTP"
+// row.  The authoritative label is the service string the WD fingerprint
+// retry stamped in; fall back to describeSapPort only when that string is
+// absent (legacy ``.sapmap`` files written before this field existed).
+function labelForSapService(svcKey) {
+  if (!svcKey) return '';
+  const key = String(svcKey).toLowerCase();
+  // ``gateway_snc_verified`` is a scanner-only variant of ``gateway_snc``
+  // (same canonical port, just marks the SNC handshake succeeded during
+  // the gateway fingerprint pass).  Collapse to the base key for lookup.
+  const lookup = key === 'gateway_snc_verified' ? 'gateway_snc' : key;
+  for (const [slug, , , , desc] of SAP_PORT_SCHEME_JS) {
+    if (slug === lookup) return desc;
   }
   return '';
 }
@@ -7601,6 +7646,8 @@ function showCtxMenu(e, sid) {
     'check_cve_42884':       isJavaStack,             // Java-only (EP PCM admin WS)
     'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
     'set_wsrfc_override':    true,                    // operator config — always offer
+    'trust_wsrfc_cert':      true,                    // operator config — always offer (PR 5f)
+    'disable_wsrfc':         true,                    // operator config — always offer (PR 5f)
     'check_cve_58240':       isAbapStack,             // MS ASCS_GW rogue reg. (ABAP/dual-stack MS)
     'exploit_cve_58240_register':   hasCve58240Check,      // need check to have flagged opcodes present
     'exploit_cve_58240_unregister': hasCve58240Registered, // only after we've actually registered
@@ -8217,6 +8264,8 @@ function showCtxMenu(e, sid) {
     // rule do the gating (presence of an icm_http/https port).
     'check_wsrfc':       isSaprouter,
     'set_wsrfc_override': isSaprouter,
+    'trust_wsrfc_cert':  isSaprouter,    // PR 5f — SAProuters carry no ICM
+    'disable_wsrfc':     isSaprouter,    // PR 5f — SAProuters carry no ICM
     // Items that don't apply to a standalone Web Dispatcher (no
     // message server, no JCo destinations, no SecStore): hide them
     // outright on pure-WD nodes so the menu stays tidy.
@@ -11311,6 +11360,50 @@ async function ctxAction(action) {
     case 'set_saprouter': showSaprouterModal(sid); break;
     case 'set_snc_name': showSncNameModal(sid); break;
     case 'set_wsrfc_override': showWsrfcOverrideModal(sid); break;
+    case 'trust_wsrfc_cert': {
+      // PR 5f — toggle ``wsrfc_tls_verify`` for one node.  Posts the
+      // flipped bool without sending ``wsrfc_override`` (keep-if-missing
+      // on the handler side preserves the operator's pinned URL).
+      // Toggle logic: next TLS-verify value is the LOGICAL NEGATION of
+      // the current one.  Current is ``true`` by default (fail-closed per
+      // memory btp_tls_certifi_238), so ``wsrfc_tls_verify !== false``
+      // reads "currently verifying"; next flips that.  (Review finding
+      // #1 fix — the earlier ``!currentlyInsecure`` formula re-asserted
+      // the current state, making the toggle a no-op.)
+      const nw = (mapState.nodes || {})[sid] || {};
+      const currentlyVerifying = (nw.wsrfc_tls_verify !== false);
+      const next = !currentlyVerifying;   // true=verify, false=insecure
+      if (!next) {
+        if (!confirm('Disable TLS cert verification for wsRFC dials on ' + sid + '?\n\n⚠ INSECURE — a MITM with a bogus cert on this endpoint can harvest credentials.\nOnly do this for lab targets with known self-signed certs.')) break;
+      }
+      await api('POST', `node/${sid}/set_wsrfc_override`,
+                { wsrfc_tls_verify: next });
+      // Visual confirmation of a security-sensitive flip (review finding
+      // #2 fix).  'warn' for the insecure direction, 'info' for restoring
+      // fail-closed.  The next poll then refreshes the detail panel.
+      showToast(next
+        ? '&#128273; wsRFC TLS verify re-enabled for ' + escHtml(sid) + ' (secure default)'
+        : '&#9888;&#65039; wsRFC TLS verify DISABLED for ' + escHtml(sid) + ' — insecure (any cert accepted)',
+        next ? 'info' : 'warn');
+      startPolling();
+      break; }
+    case 'disable_wsrfc': {
+      // PR 5f — toggle ``wsrfc_disabled`` for one node.  When true, the
+      // dispatcher pins this node on classic CPIC permanently even if
+      // the scanner left a confirmed wsRFC endpoint.
+      const nd = (mapState.nodes || {})[sid] || {};
+      const next = !(nd.wsrfc_disabled === true);
+      await api('POST', `node/${sid}/set_wsrfc_override`,
+                { wsrfc_disabled: next });
+      // Visual confirmation (review finding #2 fix).  Both directions
+      // are 'info' — neither is security-sensitive (classic CPIC is the
+      // pre-PR-1 default; the opt-out is operator preference).
+      showToast(next
+        ? '&#9940; wsRFC DISABLED for ' + escHtml(sid) + ' — routing on classic CPIC'
+        : '&#128225; wsRFC re-enabled for ' + escHtml(sid) + ' — dispatcher may route wsRFC',
+        'info');
+      startPolling();
+      break; }
     case 'use_pse_as_snc': useLootedPseAsSncIdentity(sid); break;
     case 'harvest_scc': {
       const nh = (mapState.nodes || {})[sid];
@@ -12851,6 +12944,19 @@ function showDetails(sid, opts) {
       const overrideRow = n.wsrfc_override
         ? '<div class="detail-row"><span class="detail-key" title="Operator-pinned wsRFC endpoint override. Replaces the default /sap/bc/rfc path (or host:port for a full URL).">Override</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#58a6ff">' + escHtml(n.wsrfc_override) + '</span></div>'
         : '';
+      // PR 5f — surface the TLS-verify posture + the per-node opt-out
+      // flag + the last-attempt dial error so the operator doesn't have
+      // to grep the server log to understand why an authed wsRFC call
+      // failed (self-signed cert vs. operator-disabled vs. network).
+      const tlsVerifyRow = (n.wsrfc_tls_verify === false)
+        ? '<div class="detail-row"><span class="detail-key" title="wsrfc_tls_verify is OFF — SAPMAP accepts any TLS cert on the wsRFC dial (including self-signed). ⚠ A MITM with a bogus cert harvests credentials. Only safe for lab targets.">TLS verify</span><span class="detail-val" style="color:#f0883e">&#9888; disabled (insecure)</span></div>'
+        : '';
+      const disabledRow = (n.wsrfc_disabled === true)
+        ? '<div class="detail-row"><span class="detail-key" title="wsrfc_disabled is ON — the dispatcher skips wsRFC on this node and routes every authed RFC call through classic CPIC (33NN). The scanner verdict is kept for reporting but not used for dials.">wsRFC routing</span><span class="detail-val" style="color:#f0883e">&#9940; disabled (pinned on classic CPIC)</span></div>'
+        : '';
+      const lastErrorRow = (n.wsrfc_last_dial_error && String(n.wsrfc_last_dial_error).trim())
+        ? '<div class="detail-row"><span class="detail-key" title="Last authenticated wsRFC dial error. Right-click &rarr; Trust wsRFC cert for this host (lab self-signed), OR Disable wsRFC for this host (pin on classic CPIC).">Last dial error</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#f85149">' + escHtml(String(n.wsrfc_last_dial_error)) + '</span></div>'
+        : '';
       const urlRow = url
         ? '<div class="detail-row"><span class="detail-key" title="Confirmed WebSocket-RFC endpoint URL (HTTP 101 + crypto-valid Sec-WebSocket-Accept).">Endpoint</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#58a6ff">' + escHtml(url) + '</span></div>'
         : '';
@@ -12867,7 +12973,7 @@ function showDetails(sid, opts) {
       return '<div class="detail-section">' +
         '<h4 style="color:' + color + '">' + title + '</h4>' +
         '<div class="detail-row"><span class="detail-key" title="WebSocket RFC posture classifier verdict (SAPMAP issue #305). See the WebSocket-RFC wiki page for operator action per verdict.">WSRFC posture</span><span class="detail-val" style="color:' + color + '">' + escHtml(posture_label) + '</span></div>' +
-        urlRow + tlsRow + overrideRow + candRow +
+        urlRow + tlsRow + overrideRow + tlsVerifyRow + disabledRow + lastErrorRow + candRow +
         '<div style="margin-top:6px"><button class="btn" style="font-size:11px;padding:3px 10px" ' +
         'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_wsrfc\');showToast(\'WSRFC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe WSRFC</button>' +
         ' <button class="btn" style="font-size:11px;padding:3px 10px" ' +
@@ -13117,21 +13223,30 @@ function showDetails(sid, opts) {
     <div class="detail-section">
       <h4>Open Ports</h4>
       ${(() => {
-        // Collect (port -> instance_nr) so each pill can describe the
+        // Collect (port -> {nr, svc}) so each pill can describe the
         // port's SAP role (#249).  When the same port appears on
-        // multiple instances we keep the first we see — the
-        // description is formula-derived so it doesn't drift.
+        // multiple instances we keep the first we see.  PR 5f — also
+        // carry the scanner-written service slug (e.g. ``'icm_https'``)
+        // so the pill tooltip prefers the AUTHORITATIVE label from the
+        // scanner over port arithmetic, which collapses operator-remapped
+        // ports (port 8000 serving HTTPS via ``icm/server_port_<N>``) to
+        // the wrong canonical row.
         const portInst = new Map();
         for (const inst of (n.instances || [])) {
           for (const p of Object.keys(inst.ports || {})) {
             const pn = parseInt(p);
-            if (!portInst.has(pn)) portInst.set(pn, inst.instance_nr);
+            if (!portInst.has(pn)) {
+              portInst.set(pn, {nr: inst.instance_nr, svc: inst.ports[p]});
+            }
           }
         }
         if (portInst.size === 0) return '<div style="color:#484f58">None detected</div>';
         const ports = [...portInst.keys()].sort((a,b)=>a-b);
         return ports.map(p => {
-          const desc = describeSapPort(p, portInst.get(p));
+          const entry = portInst.get(p);
+          // Prefer the scanner's stored service label (authoritative on
+          // operator-remapped ports); fall back to port arithmetic.
+          const desc = labelForSapService(entry.svc) || describeSapPort(p, entry.nr);
           const titleAttr = desc ? ` title="${escHtml(desc)}"` : '';
           return `<span style="display:inline-block;background:#21262d;border:1px solid #30363d;border-radius:4px;padding:1px 6px;margin:2px;font-size:11px;font-family:monospace"${titleAttr}>${p}</span>`;
         }).join('');
@@ -16493,6 +16608,48 @@ function showCredModal(sid) {
   }
   document.getElementById('cred-system-info').innerHTML = infoHtml;
 
+  // PR 5f — wsRFC pre-flight banner.  Three distinct banner states so
+  // the operator can tell at a glance what the Test / Save path will
+  // actually do (review finding #6 fix — pre-fix the banner collapsed
+  // "no wsRFC" and "wsRFC-but-disabled" into the same visual void).
+  //   (A) wsRFC available + not disabled → "wsRFC will handle this"
+  //   (B) wsRFC available + DISABLED     → "wsRFC detected but opted out"
+  //   (C) no wsRFC at all                → no banner
+  const banner = document.getElementById('cred-wsrfc-banner');
+  if (banner) {
+    const hasWsrfcEndpoint = !!n.wsrfc_available;
+    const willUseWsrfc = hasWsrfcEndpoint && !n.wsrfc_disabled;
+    const wsrfcDisabled = hasWsrfcEndpoint && !!n.wsrfc_disabled;
+    if (willUseWsrfc) {
+      const warnTls = (n.wsrfc_tls_verify !== false);
+      const lastErr = (n.wsrfc_last_dial_error || '').trim();
+      banner.innerHTML =
+        '&#128225; <strong>wsRFC will handle this logon</strong> '
+        + '(endpoint ' + escHtml((n.wsrfc_info && n.wsrfc_info.endpoint_url) || '/sap/bc/rfc') + ').<br>'
+        + (lastErr ? '<span style="color:#f85149">Last dial error: ' + escHtml(lastErr) + '</span><br>' : '')
+        + (warnTls
+            ? 'If TLS verify fails (self-signed lab cert): right-click the node &rarr; '
+              + '<strong>Trust wsRFC cert for this host</strong>.<br>'
+              + 'To pin this node on classic CPIC instead: right-click &rarr; '
+              + '<strong>Disable wsRFC for this host</strong>.'
+            : '&#9888; TLS verify is OFF for this node (any cert accepted).  '
+              + 'To re-enable: right-click &rarr; <strong>Trust wsRFC cert for this host</strong> again.');
+      banner.style.borderLeftColor = '#58a6ff';
+      banner.style.display = '';
+    } else if (wsrfcDisabled) {
+      banner.innerHTML =
+        '&#9940; <strong>wsRFC detected but DISABLED</strong> for this host '
+        + '(endpoint ' + escHtml((n.wsrfc_info && n.wsrfc_info.endpoint_url) || '/sap/bc/rfc') + ').<br>'
+        + 'Classic CPIC on the 33NN gateway will handle this logon.<br>'
+        + 'To re-enable wsRFC: right-click the node &rarr; '
+        + '<strong>Disable wsRFC for this host</strong> (toggles off).';
+      banner.style.borderLeftColor = '#f0883e';
+      banner.style.display = '';
+    } else {
+      banner.style.display = 'none';
+    }
+  }
+
   // Find real instance numbers (exclude XX)
   const instNrs = (n.instances || [])
     .map(i => i.instance_nr)
@@ -17357,18 +17514,46 @@ async function saveSncName() {
   startPolling();
 }
 
+// PR 5f — remember the TLS-insecure checkbox's seed state across the
+// modal's lifetime so saveWsrfcOverride() can detect a NEWLY ticked
+// insecure box and show the same confirm() the ctx-menu action does
+// (review finding #2 fix — modal was silently flipping TLS off).
+let _wsrfcInsecureSeed = false;
+
 function showWsrfcOverrideModal(sid) {
   const n = (mapState.nodes || {})[sid];
   document.getElementById('wsrfc-override-system-info').textContent =
     sid + (n && n.wsrfc_override ? ' (current: ' + n.wsrfc_override + ')' : ' (no override — using /sap/bc/rfc)');
   document.getElementById('wsrfc-override-input').value = (n && n.wsrfc_override) || '';
+  // PR 5f — seed the TLS-insecure checkbox from the node's current state
+  // (``wsrfc_tls_verify === false`` means insecure mode is active).
+  const tlsBox = document.getElementById('wsrfc-tls-insecure-input');
+  _wsrfcInsecureSeed = !!(n && n.wsrfc_tls_verify === false);
+  if (tlsBox) tlsBox.checked = _wsrfcInsecureSeed;
   document.getElementById('wsrfc-override-modal').classList.add('visible');
   document.getElementById('wsrfc-override-input').focus();
 }
 
 async function saveWsrfcOverride() {
   const val = document.getElementById('wsrfc-override-input').value.trim();
-  await api('POST', `node/${selectedNodeSid}/set_wsrfc_override`, { wsrfc_override: val });
+  // PR 5f — co-submit the TLS-verify toggle.  The REST handler already
+  // accepts ``wsrfc_tls_verify`` (bool), and the modal is the operator's
+  // single-shot "change my wsRFC posture" dialog, so bundling the toggle
+  // here means one round-trip and no half-saved state.
+  const insecure = !!document.getElementById('wsrfc-tls-insecure-input').checked;
+  // Review finding #2 fix — require explicit confirm when the operator
+  // NEWLY ticks the insecure box (was secure on open, now insecure on
+  // save), matching the ctx-menu action's guard.  Toggling back from
+  // insecure to secure needs no prompt (restoring fail-closed posture).
+  if (insecure && !_wsrfcInsecureSeed) {
+    if (!confirm('Disable TLS cert verification for wsRFC dials on ' + (selectedNodeSid || 'this host') + '?\n\n⚠ INSECURE — a MITM with a bogus cert on this endpoint can harvest credentials.\nOnly do this for lab targets with known self-signed certs.')) {
+      // Operator cancelled — leave the checkbox + modal as-is so they
+      // can uncheck and save with just the URL edit.
+      return;
+    }
+  }
+  await api('POST', `node/${selectedNodeSid}/set_wsrfc_override`,
+            { wsrfc_override: val, wsrfc_tls_verify: !insecure });
   closeModal('wsrfc-override-modal');
   startPolling();
 }

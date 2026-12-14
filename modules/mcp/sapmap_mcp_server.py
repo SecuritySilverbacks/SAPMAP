@@ -434,9 +434,11 @@ def configure_system(sid: str, system_type: str = "",
                      saprouter: str = "",
                      gw_source_ip: str = "", snc_partnername: str = "",
                      wsrfc_override: str = "",
-                     wsrfc_tls_verify: str = "") -> str:
+                     wsrfc_tls_verify: str = "",
+                     wsrfc_disabled: str = "") -> str:
     """Configure system metadata for a node (type, DB, OS, SAProuter,
-    GW source IP, SNC partner name, WSRFC URL override + TLS verify).
+    GW source IP, SNC partner name, WSRFC URL override + TLS verify
+    + wsRFC-disable opt-out).
 
     Args:
         sid: Target system SID
@@ -459,6 +461,12 @@ def configure_system(sid: str, system_type: str = "",
             SAPMAP posture is verify=True (fail-closed per issue #238);
             only set to "false" for lab targets with self-signed certs.
             Pass "" to leave the current value unchanged.
+        wsrfc_disabled: PR 5f — toggle the per-node wsRFC opt-out
+            ("true" / "false").  When True, the dispatcher pins this
+            node on classic CPIC permanently even when the scanner left
+            a confirmed wsRFC endpoint — mirrors the GUI ctx-menu
+            "Disable wsRFC for this host" action.  Pass "" to leave
+            the current value unchanged.
     """
     results = {}
     if system_type:
@@ -503,6 +511,15 @@ def configure_system(sid: str, system_type: str = "",
         results["wsrfc_tls_verify"] = _api(
             "POST", f"/api/node/{sid}/set_wsrfc_override",
             {"wsrfc_override": cur, "wsrfc_tls_verify": v})
+    if wsrfc_disabled:
+        # PR 5f — coerce "true"/"false"/"1"/"0" to bool and route through
+        # the same set_wsrfc_override endpoint.  Keep-if-missing semantic
+        # on the handler lets us send just this field without clobbering
+        # the operator's pinned URL / tls_verify flag.
+        d = wsrfc_disabled.strip().lower() in ("1", "true", "yes", "on")
+        results["wsrfc_disabled"] = _api(
+            "POST", f"/api/node/{sid}/set_wsrfc_override",
+            {"wsrfc_disabled": d})
     return json.dumps(results)
 
 

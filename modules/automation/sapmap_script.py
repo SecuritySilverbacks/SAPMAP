@@ -370,9 +370,16 @@ def _map_step(step: dict) -> tuple:
         # (bool) toggles TLS cert validation on authenticated wsRFC
         # dials — only set to False for lab targets with self-signed
         # certs (SAPMAP fails closed on TLS by default per issue #238).
+        # PR 5f — optional ``wsrfc_disabled`` (bool) pins this node on
+        # classic CPIC permanently even when the scanner left a confirmed
+        # wsRFC endpoint.  Mirrors the GUI ctx-menu "Disable wsRFC for
+        # this host" action; needed for scripted engagements where the
+        # operator decides a wsRFC-capable node should stay CPIC-only.
         body = {"wsrfc_override": step.get("wsrfc_override", "")}
         if "wsrfc_tls_verify" in step and step["wsrfc_tls_verify"] is not None:
             body["wsrfc_tls_verify"] = step["wsrfc_tls_verify"]
+        if "wsrfc_disabled" in step and step["wsrfc_disabled"] is not None:
+            body["wsrfc_disabled"] = step["wsrfc_disabled"]
         return ("POST", f"/api/node/{target}/set_wsrfc_override", body, True)
 
     if action == "java_secstore":
