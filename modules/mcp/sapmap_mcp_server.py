@@ -805,6 +805,15 @@ def exec_command(sid: str, cmdline: str, method: str = "gateway",
               (``scheme=='ws'``) are NOT dialled — saprfclib.connect_ws
               is TLS-only; set ``wsrfc_override`` to a wss:// URL on an
               alternate ICM port, or use ``sxpg`` / ``soap_rfc``.
+              PR 5f caveat: nodes with ``wsrfc_disabled=True`` (operator
+              used 'Disable wsRFC for this host') return an error —
+              re-enable via the node's right-click ctx menu or pick a
+              different method.  PR 5g caveat: by default
+              ``wsrfc_opt_in=False`` even on a confirmed endpoint —
+              classic CPIC handles every authed call unless the
+              operator right-clicks → 'Enable wsRFC for this host' OR
+              pins a ``wsrfc_override`` URL.  Issue #328 error messages
+              disambiguate each blocker.
             * ``snc`` (issue #305 PR 5b) — SXPG_STEP_XPG_START on classic
               SNC+CPIC transport, forcing the SNC branch of
               ``_get_connection`` even when the node has both a looted

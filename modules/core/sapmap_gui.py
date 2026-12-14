@@ -16718,6 +16718,33 @@ def create_app(api: SAPMAPApi) -> Bottle:
                         "ICM port (via the detail panel's 'Set Override' "
                         "button), or use SXPG / SOAP-RFC instead.  See "
                         "issue #305 PR 5d."})
+                # Issue #328: the three disabled-states previously all
+                # collapsed into the generic "needs confirmed endpoint"
+                # error below — misleading when wsrfc_available IS set.
+                # Name the actual blocker (operator hard-off vs default
+                # opt-out) and point at the ctx-menu action that flips it.
+                # PR 5f precedence: wsrfc_disabled wins over opt_in.
+                if bool(getattr(node, "wsrfc_disabled", False)):
+                    return json.dumps({"error":
+                        "WebSocket-RFC is confirmed on this node but "
+                        "pinned OFF for this host "
+                        "('Disable wsRFC for this host' action). "
+                        "Re-enable via the node's right-click ctx menu "
+                        "('Enable wsRFC for this host'), or pick SXPG "
+                        "/ SOAP-RFC instead. See issue #305 PR 5f / "
+                        "PR 5g."})
+                # PR 5g default: endpoint confirmed, operator has not
+                # opted in — classic CPIC still routes every authed call.
+                if (bool(getattr(node, "wsrfc_available", False)) and
+                        not bool(getattr(node, "wsrfc_opt_in", False)) and
+                        not _override):
+                    return json.dumps({"error":
+                        "WebSocket-RFC endpoint confirmed but inactive "
+                        "(PR 5g default — classic CPIC handles every "
+                        "authed call). Enable via the node's right-click "
+                        "ctx menu ('Enable wsRFC for this host'), or "
+                        "pin a wsrfc_override URL, to use "
+                        "method='wsrfc'. See issue #305 PR 5g."})
                 return json.dumps({"error":
                     "No WebSocket-RFC route to this node — the target "
                     "needs a confirmed /sap/bc/rfc endpoint (scanner "
