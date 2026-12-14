@@ -10701,6 +10701,60 @@ def create_app(api: SAPMAPApi) -> Bottle:
         _bg(f"{sid}:check_cve_42884", "Check CVE-2025-42884", _run)
         return json.dumps({"status": "started"})
 
+    @app.route("/api/node/<sid>/check_wsrfc", method="POST")
+    def node_check_wsrfc(sid):
+        """Non-destructive probe for the WebSocket-RFC endpoint (issue #305).
+
+        Runs an HTTP WS-Upgrade handshake against ``/sap/bc/rfc`` on every
+        ICM HTTP/HTTPS port labelled on the node (operator-override takes
+        precedence).  TLS-autodetected per port.  No credentials sent.
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        def _run():
+            print(f"[*] {sid}: Checking WebSocket RFC endpoint ...")
+            avail = sapmap_scanner.check_wsrfc_endpoint(node, verbose=True)
+            if avail:
+                info = node.wsrfc_info or {}
+                print(f"[+] {sid}: WSRFC AVAILABLE at {info.get('endpoint_url')} "
+                      f"(tls={info.get('tls_version') or 'none'})")
+            else:
+                info = node.wsrfc_info or {}
+                print(f"[*] {sid}: wsRFC not available "
+                      f"(classification={info.get('classification')!r}, "
+                      f"candidates_tried={info.get('candidates_tried', 0)})")
+
+        _bg(f"{sid}:check_wsrfc", "Check WebSocket RFC", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/set_wsrfc_override", method="POST")
+    def node_set_wsrfc_override(sid):
+        """Set (or clear) a per-node WebSocket-RFC endpoint override.
+
+        Accepts either a bare path like ``/other/rfc`` (used instead of the
+        default ``/sap/bc/rfc``) or a full URL like ``wss://proxy:443/alt``
+        that overrides both host:port and path.  An empty string or a bare
+        ``"-"`` clears the override and restores the default behaviour.
+        """
+        response.content_type = "application/json"
+        data = request.json or {}
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+        raw = (data.get("wsrfc_override") or "").strip()
+        if raw == "-":
+            raw = ""
+        node.wsrfc_override = raw
+        if raw:
+            print(f"[*] {sid}: wsRFC override set to {raw!r}")
+        else:
+            print(f"[*] {sid}: wsRFC override cleared")
+        return json.dumps({"status": "ok",
+                            "wsrfc_override": node.wsrfc_override})
+
     @app.route("/api/node/<sid>/check_cve_2026_58240", method="POST")
     def node_check_cve_2026_58240(sid):
         """Probe MS internal port for the ASCS_GW opcode family
@@ -21685,6 +21739,35 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     print(f"[-] {node.sid}: check_cve_58240 failed: {e}")
 
         _bg("_check_all_cve_58240", "Check All CVE-2026-58240", _run)
+        return json.dumps({"status": "started", "systems": len(nodes)})
+
+    @app.route("/api/actions/check_all_wsrfc", method="POST")
+    def actions_check_all_wsrfc():
+        """Probe every SAP system for a WebSocket-RFC endpoint (issue #305).
+
+        Pre-auth, read-only — one HTTP WS-Upgrade handshake per ICM port
+        per node (TLS-autodetected).  Skips SAProuter-only nodes (no ICM)
+        and locked hosts (#85).  Populates ``node.wsrfc_info``.
+        """
+        response.content_type = "application/json"
+        nodes = [n for n in _lock.actionable_nodes(api.state)   # #85 skip locked
+                 if (n.system_type or "").upper() not in ("SAPROUTER",)]
+        if not nodes:
+            return json.dumps({"error": "No SAP systems on the map"})
+
+        def _run():
+            hits = 0
+            for node in nodes:
+                print(f"[*] {node.sid}: check_wsrfc ({node.ip or node.hostname})")
+                try:
+                    if sapmap_scanner.check_wsrfc_endpoint(node):
+                        hits += 1
+                except Exception as e:
+                    print(f"[-] {node.sid}: check_wsrfc failed: {e}")
+            print(f"[+] WSRFC sweep complete — {hits}/{len(nodes)} system(s) "
+                  f"expose /sap/bc/rfc")
+
+        _bg("_check_all_wsrfc", "Check All WebSocket RFC", _run)
         return json.dumps({"status": "started", "systems": len(nodes)})
 
     @app.route("/api/actions/check_all_cve_31324", method="POST")

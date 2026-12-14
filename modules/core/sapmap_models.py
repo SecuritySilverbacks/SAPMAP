@@ -947,6 +947,24 @@ class SAPNode:
     #         params_loot_path, kernel_loot_path, evidence, error}.
     # Empty dict = never probed.
     ms_info_leak: dict = field(default_factory=dict)
+    # WebSocket RFC posture (issue #305).  Populated by
+    # ``sapmap_scanner.check_wsrfc_endpoint`` which runs the pre-auth WS
+    # upgrade probe at ``/sap/bc/rfc`` on the ICM HTTP/HTTPS ports.
+    # ``wsrfc_checked`` = probe has run; ``wsrfc_available`` = at least one
+    # ICM port returned HTTP 101 Switching Protocols with a crypto-valid
+    # ``Sec-WebSocket-Accept``.  Details live in ``wsrfc_info``:
+    #   {endpoint_url, host, port, scheme ("wss"/"ws"), path,
+    #    classification, tls_version, cipher, cert_sha256_fp,
+    #    cert_subject_cn, server_header, checked_at, error}.
+    # ``wsrfc_override`` lets an operator pin a non-default endpoint URL
+    # or path for proxies that rewrite ``/sap/bc/rfc`` (empty = none).
+    # ``wsrfc_rfcdes_entries`` holds authenticated SM59 type-``W`` entries
+    # pulled by a later authenticated-RFCDES scan.
+    wsrfc_checked: bool = False
+    wsrfc_available: bool = False
+    wsrfc_info: dict = field(default_factory=dict)
+    wsrfc_override: str = ""
+    wsrfc_rfcdes_entries: list = field(default_factory=list)
     scc_links: list = field(default_factory=list)       # SCC hosts whose mappings reach this node
     # Inbound trusted-RFC ACL (from RFCSYSACL table).  Each entry:
     # {rfcsysid, rfcclient, rfcequser, rfcuser, rfcsnc, rfcsameusr}
@@ -1617,6 +1635,11 @@ class SAPNode:
             "snc_partnername": self.snc_partnername,
             "snc_posture": self.snc_posture,
             "ms_info_leak": dict(self.ms_info_leak or {}),
+            "wsrfc_checked": self.wsrfc_checked,
+            "wsrfc_available": self.wsrfc_available,
+            "wsrfc_info": dict(self.wsrfc_info or {}),
+            "wsrfc_override": self.wsrfc_override,
+            "wsrfc_rfcdes_entries": list(self.wsrfc_rfcdes_entries),
             "scc_links": list(self.scc_links),
             "rfcsysacl_entries": list(self.rfcsysacl_entries),
             "sapsys_cert_subject_dn": self.sapsys_cert_subject_dn,
@@ -1777,6 +1800,11 @@ class SAPNode:
             snc_partnername=d.get("snc_partnername", ""),
             snc_posture=d.get("snc_posture", ""),
             ms_info_leak=dict(d.get("ms_info_leak", {})),
+            wsrfc_checked=d.get("wsrfc_checked", False),
+            wsrfc_available=d.get("wsrfc_available", False),
+            wsrfc_info=dict(d.get("wsrfc_info", {})),
+            wsrfc_override=d.get("wsrfc_override", ""),
+            wsrfc_rfcdes_entries=list(d.get("wsrfc_rfcdes_entries", [])),
             scc_links=list(d.get("scc_links", [])),
             rfcsysacl_entries=list(d.get("rfcsysacl_entries", [])),
             sapsys_cert_subject_dn=d.get("sapsys_cert_subject_dn", ""),

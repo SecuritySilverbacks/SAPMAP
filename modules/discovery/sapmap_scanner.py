@@ -3047,6 +3047,191 @@ def check_cve_2025_42884(node: SAPNode, timeout: float = 20.0) -> bool:
 # CVE-2020-6287 (RECON) — LM Configuration Wizard unauth user creation
 # ---------------------------------------------------------------------------
 
+def check_wsrfc_endpoint(node: SAPNode, *,
+                         timeout: float = 5.0,
+                         saprouter: str = "",
+                         verbose: bool = False) -> bool:
+    """Probe the SAPNode's ICM HTTP/HTTPS ports for a WebSocket-RFC endpoint.
+
+    Non-destructive pre-auth scanner — one HTTP Upgrade GET per candidate
+    port, TLS-autodetected.  Updates ``node.wsrfc_checked`` (always True
+    after a probe runs), ``node.wsrfc_available`` (True iff any port
+    returned ``confirmed_wsrfc``), and ``node.wsrfc_info`` with the full
+    classifier verdict plus the per-port attempt trail.
+
+    Candidate ports come from ``node.instances[*].ports`` labelled with any
+    ICM-style HTTP service (``icm_http`` / ``icm_https`` / ``wd_http`` /
+    ``wd_https`` / ``java_http`` / ``java_https``).  An operator who pinned
+    ``node.wsrfc_override`` (plain path like ``/other/rfc`` OR a full URL
+    like ``wss://proxy.example:443/alt``) short-circuits enumeration.
+
+    Returns ``node.wsrfc_available``.
+    """
+    import datetime as _dt
+    try:
+        from sap_wsrfc_probe import (fingerprint_wsrfc, WSRFC_DEFAULT_PATH,
+                                     CLASS_CONFIRMED)
+    except ImportError:
+        logger.warning("sap_wsrfc_probe not available — skipping wsrfc probe")
+        return False
+
+    node.wsrfc_checked = True
+    node.wsrfc_available = False
+
+    _ICM_LABELS = frozenset({
+        "icm_http", "icm_https", "wd_http", "wd_https",
+        "java_http", "java_https",
+    })
+
+    # Build ordered candidate list.  HTTPS labels first — on NW the TLS port
+    # is the recommended wsRFC transport per SAP docs.
+    def _sort_key(c):
+        host, port, label = c
+        https_priority = 0 if "https" in label else 1
+        return (https_priority, port)
+
+    candidates: list[tuple[str, int, str]] = []
+    seen_hp: set[tuple[str, int]] = set()
+    for inst in node.instances or []:
+        inst_host = (getattr(inst, "hostname", "")
+                     or getattr(inst, "ip", "")
+                     or node.ip or node.hostname)
+        if not inst_host:
+            continue
+        ports_dict = getattr(inst, "ports", None) or {}
+        for raw_port, label in ports_dict.items():
+            if isinstance(label, dict):
+                label = label.get("service", "") or ""
+            if not isinstance(label, str):
+                continue
+            if label not in _ICM_LABELS:
+                continue
+            try:
+                port_i = int(raw_port)
+            except (TypeError, ValueError):
+                continue
+            key = (inst_host, port_i)
+            if key in seen_hp:
+                continue
+            seen_hp.add(key)
+            candidates.append((inst_host, port_i, label))
+    candidates.sort(key=_sort_key)
+
+    # Operator override — supports either a bare path ("/other/rfc") or a
+    # full URL that overrides both host:port and path.
+    path = WSRFC_DEFAULT_PATH
+    override_short_circuit = False
+    override = (node.wsrfc_override or "").strip()
+    if override:
+        if "://" in override:
+            try:
+                from urllib.parse import urlparse
+                u = urlparse(override)
+                if u.hostname:
+                    oport = u.port or (443 if u.scheme in ("https", "wss") else 80)
+                    candidates = [(u.hostname, int(oport), "override")]
+                    path = u.path or WSRFC_DEFAULT_PATH
+                    override_short_circuit = True
+            except Exception as e:
+                logger.debug(f"{node.sid}: wsrfc_override parse failed ({e}); "
+                             "falling back to default path")
+        else:
+            path = override if override.startswith("/") else "/" + override
+
+    checked_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    if not candidates:
+        node.wsrfc_info = {
+            "classification": "no_icm_ports",
+            "endpoint_url": "",
+            "path": path,
+            "checked_at": checked_at,
+            "candidates_tried": 0,
+            "attempts": [],
+            "error": ("no ICM HTTP/HTTPS port labelled on any instance — "
+                      "wsRFC rides the ICM, so the node has no candidate port"),
+            "override_used": override_short_circuit,
+        }
+        if verbose:
+            print(f"[*] {node.sid}: no ICM ports to probe for wsRFC")
+        return False
+
+    best = None
+    attempts_record: list[dict] = []
+    for host, port, label in candidates:
+        if verbose:
+            print(f"[*] {node.sid}: probing wsRFC at {host}:{port}{path} "
+                  f"(label={label})")
+        try:
+            r = fingerprint_wsrfc(host, port, path=path,
+                                  timeout=timeout, saprouter=saprouter)
+        except Exception as e:
+            logger.debug(f"{node.sid}: fingerprint_wsrfc raised on "
+                         f"{host}:{port}: {e}")
+            attempts_record.append({
+                "host": host, "port": port, "port_label": label,
+                "classification": "error",
+                "error": f"{type(e).__name__}: {e}",
+            })
+            continue
+        attempts_record.append({
+            "host": host, "port": port, "port_label": label,
+            "classification": r.get("classification"),
+            "scheme": r.get("scheme", ""),
+            "elapsed_ms": r.get("elapsed_ms", 0),
+            "error": r.get("error", ""),
+        })
+        if r.get("classification") == CLASS_CONFIRMED:
+            best = r
+            break   # first confirmed hit wins
+
+    if best is not None:
+        tls = best.get("tls") or {}
+        headers = best.get("headers") or {}
+        node.wsrfc_available = True
+        node.wsrfc_info = {
+            "classification": best["classification"],
+            "endpoint_url": best["endpoint_url"],
+            "scheme": best.get("scheme", ""),
+            "host": best.get("host", ""),
+            "port": best.get("port", 0),
+            "path": best.get("path", path),
+            "status": best.get("status"),
+            "tls_version": tls.get("version", ""),
+            "cipher": tls.get("cipher", ""),
+            "cert_sha256_fp": tls.get("cert_sha256_fp", ""),
+            "cert_subject_cn": tls.get("cert_subject_cn", ""),
+            "server_header": headers.get("server", ""),
+            "checked_at": checked_at,
+            "candidates_tried": len(attempts_record),
+            "attempts": attempts_record,
+            "override_used": override_short_circuit,
+            "error": "",
+        }
+        if verbose:
+            print(f"[+] {node.sid}: wsRFC CONFIRMED at {best['endpoint_url']}")
+    else:
+        # Promote the most informative negative classification.
+        _rank = {"upgrade_invalid_accept": 4, "upgrade_denied": 3,
+                 "endpoint_disabled": 2, "non_sap": 1, "error": 0}
+        pick = max(attempts_record, key=lambda t: _rank.get(
+            t.get("classification", ""), 0)) if attempts_record else None
+        node.wsrfc_info = {
+            "classification": (pick or {}).get("classification", "no_probe"),
+            "endpoint_url": "",
+            "path": path,
+            "checked_at": checked_at,
+            "candidates_tried": len(attempts_record),
+            "attempts": attempts_record,
+            "override_used": override_short_circuit,
+            "error": (pick or {}).get("error", ""),
+        }
+        if verbose:
+            print(f"[*] {node.sid}: wsRFC not available "
+                  f"({len(attempts_record)} port(s) probed)")
+
+    return node.wsrfc_available
+
+
 def check_cve_2020_6287(node: SAPNode, timeout: float = 10.0) -> bool:
     """Probe Java ports for CVE-2020-6287 (RECON).
 
@@ -7254,6 +7439,21 @@ def discover_systems(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RAN
                         logger.debug("hostcontrol_callback failed for %s: %s",
                                      host, e)
 
+            # WebSocket RFC detection (issue #305) — probe /sap/bc/rfc on
+            # each node's ICM HTTP/HTTPS ports.  Runs post-node-build so
+            # the InstanceInfo.ports labels are populated.  Pre-auth, read-
+            # only, TLS-autodetected.  SAProuters have no ICM; skip them.
+            for node in host_nodes:
+                if (node.system_type or "").upper() == "SAPROUTER":
+                    continue
+                try:
+                    check_wsrfc_endpoint(node, timeout=min(timeout, 5.0),
+                                         saprouter=node.saprouter,
+                                         verbose=verbose)
+                except Exception as e:
+                    logger.debug("check_wsrfc_endpoint failed for %s: %s",
+                                 node.sid, e)
+
             # Summary line per discovered system on this host
             for node in host_nodes:
                 client_count = len(node.clients)
@@ -7732,6 +7932,16 @@ def _sapology_system_to_node(sys_obj, target_ip: str, *,
             hostcontrol_sink(_deep_hostcontrol_node(target_ip, hc_ports, _link))
         except Exception as e:
             logger.debug("hostcontrol_sink failed for %s: %s", target_ip, e)
+
+    # WebSocket RFC detection (issue #305) — SAPology doesn't probe wsRFC,
+    # so SAPMAP enriches the deep-scan node here.  Pre-auth, read-only.
+    if node.system_type != "SAPROUTER":
+        try:
+            check_wsrfc_endpoint(node, timeout=min(timeout, 5.0),
+                                 saprouter=saprouter)
+        except Exception as e:
+            logger.debug("check_wsrfc_endpoint failed for %s (deep): %s",
+                         node.sid, e)
 
     return node
 
@@ -8590,6 +8800,18 @@ def scan_network_via_saprouter(
                 except Exception as e:
                     logger.debug("hostcontrol_callback failed for %s: %s",
                                  hc_node.host, e)
+
+        # WebSocket RFC detection (issue #305) over the SAProuter tunnel.
+        # The probe tunnels the HTTP+TLS Upgrade through NI_RAW_IO, so it
+        # works wherever ICM HTTP/HTTPS ports are allowed by saprouttab.
+        for node in host_nodes:
+            try:
+                check_wsrfc_endpoint(node, timeout=min(timeout, 5.0),
+                                     saprouter=saprouter_prefix,
+                                     verbose=verbose)
+            except Exception as e:
+                logger.debug("check_wsrfc_endpoint failed for %s (saprouter): %s",
+                             node.sid, e)
 
         for node in host_nodes:
             inst_list = ", ".join(node.instance_nrs()) or "?"

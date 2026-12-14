@@ -46,6 +46,14 @@ def test_every_capability_in_attack_map_has_remediation_or_explicit_exemption():
         # host-level management service, same class as recon.scc_fingerprint.
         # The real fix lives on exploit.hostagent_osexec (catalogued).
         "recon.hostagent_fingerprint",
+        # WebSocket RFC endpoint detection (#305) — transport-posture
+        # fact (RFC is reachable over HTTPS infrastructure at /sap/bc/rfc)
+        # rather than a vulnerability.  SAP designed wsRFC as a standard
+        # feature; there is no "fix" for its presence.  Operators choose
+        # whether to expose it via SICF activation + UCON allow-listing;
+        # SAPMAP's role is to make reachability visible, not to recommend
+        # disabling a supported transport.
+        "recon.wsrfc_endpoint_check",
         # RFC_SYSTEM_INFO leak — pre-auth info-disclosure that SAP
         # accepts by design (SAP Note 927637 clarifies).  Awareness only.
         "recon.rfc_system_info_leak",

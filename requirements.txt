@@ -30,6 +30,12 @@ mcp>=1.0,<2         # Model Context Protocol SDK for LLM integration (--mcp)
 # transient errors (safer for password spraying), and >28KB requests split
 # into gateway frames instead of resetting the connection.  (Still builds on
 # the earlier >= 0.1.5 fixes: strict_params default, >64KB TLV frames.)
+# 0.2.0 is ALSO the minimum release that natively speaks WebSocket RFC —
+# the wshost / wsport / ws_path / ws_tls_verify / ws_proxy_* kwargs needed
+# for PR 2 of the issue-#305 stack (authenticated wsRFC calls) are only
+# forwarded by sap_rfc_pure.py's inspect.signature filter when saprfclib
+# exposes them.  Detection (PR 1 of #305) does not need this pin — the
+# stdlib probe in sap_wsrfc_probe.py is self-contained.
 saprfclib >= 0.2.0 ; python_version >= "3.12"
 
 # --- Optional: Java SecStore offline decryption ---

@@ -53,6 +53,37 @@ CITE_SAP_NOTE_1014480 = "SAP Note 1014480 (sapstartsrv as SAP management agent)"
 CITE_SAP_NOTE_889188 = "SAP Note 889188 (AS Java P4 protocol)"
 # Enqueue Replication Server — defines 5NN16 for ERS replication.
 CITE_SAP_NOTE_1552925 = "SAP Note 1552925 (Enqueue Replication Server)"
+# WebSocket RFC (SM59 type W) — ICF service node served by the ICM.
+# See issue #305; canonical reference SAP Help
+# "RFC Communication via WebSocket" and SAP KBA 3333728 (NW 7.54 / SAP_BASIS
+# 754 SP0 + SAP_KERNEL 777 PL0 floor).
+CITE_SAP_HELP_WSRFC = (
+    "https://help.sap.com/docs/ABAP_PLATFORM_NEW/"
+    "753088fc00704d0a80e7fbd6803c8adb/"
+    "51f1edadb2754e539f6e6335dd1eb4cc.html"
+)
+
+
+# ---------------------------------------------------------------------------
+# WebSocket RFC — path constant (not a port entry; see note below)
+# ---------------------------------------------------------------------------
+#
+# WebSocket RFC is *not* a new SAP port: it rides the ICM HTTP (``8000+NN``)
+# and ICM HTTPS (``44300+NN``, or any other HTTPS-configured ICM port) via
+# an HTTP Upgrade handshake on a fixed SICF service path.  Adding a dedicated
+# ``SAPPortSpec`` here would violate the one-service-per-port parity invariant
+# (``test_every_service_has_exactly_one_authoritative_formula``) and break
+# both the fast-scan and GUI port-tooltip tests the #249 refactor introduced.
+# Instead, scanner-level detection uses this path constant; capability is
+# surfaced as an annotation on the InstanceInfo port, not a renamed service.
+WSRFC_DEFAULT_PATH = "/sap/bc/rfc"
+"""Default SICF service node for WebSocket RFC — lab-verified on NW 7.54.
+
+Operator-overridable per-SAPNode via ``SAPNode.wsrfc_override``.  Candidate
+paths ``/sap/bc/wsrfc`` / ``/sap/bc/wsrfc_srv`` / ``/sap/bc/sapwsrfc`` were
+all tested on an authorised lab system and returned HTTP 404 (not present);
+only ``/sap/bc/rfc`` returned the HTTP 101 Switching Protocols confirmation.
+"""
 
 
 # ---------------------------------------------------------------------------

@@ -94,6 +94,46 @@ def _count_snc_enforced(state: SAPMAPState) -> int:
                if getattr(n, "snc_posture", "") in enforced_values)
 
 
+# Issue #305 — WebSocket RFC posture labels for report rendering.
+# Keys mirror SAPNode.wsrfc_info['classification'] produced by
+# sapmap_scanner.check_wsrfc_endpoint.
+_WSRFC_POSTURE_LABEL = {
+    "":                          "—",
+    "confirmed_wsrfc":           "Reachable",
+    "upgrade_invalid_accept":    "Impostor WS",
+    "upgrade_denied":            "ICM refused upgrade",
+    "endpoint_disabled":         "ICF node disabled",
+    "non_sap":                   "Not wsRFC",
+    "no_icm_ports":              "No ICM port",
+    "no_probe":                  "Not probed",
+    "error":                     "Probe error",
+}
+
+_WSRFC_POSTURE_BADGE = {
+    "":                          "neutral",
+    "confirmed_wsrfc":           "success",     # reachable == green
+    "upgrade_invalid_accept":    "warning",     # possible impostor
+    "upgrade_denied":            "warning",     # icm/HTTP/support_websocket_upgrade=FALSE
+    "endpoint_disabled":         "neutral",
+    "non_sap":                   "neutral",
+    "no_icm_ports":              "neutral",
+    "no_probe":                  "neutral",
+    "error":                     "neutral",
+}
+
+
+def _count_wsrfc_available(state: SAPMAPState) -> int:
+    """Count SAPNodes with a confirmed WebSocket-RFC endpoint.
+
+    KPI card number: how many systems in the landscape expose
+    /sap/bc/rfc.  A wsRFC-exposed system is reachable for RFC over
+    standard HTTPS infrastructure (reverse proxies, Web Dispatcher, BTP)
+    without needing the classic 33NN gateway port.
+    """
+    return sum(1 for n in (state.nodes or {}).values()
+               if getattr(n, "wsrfc_available", False))
+
+
 def _esc(s) -> str:
     """Escape a value for Markdown table-cell use.  Collapses pipes
     + newlines + backticks: a backtick inside a backtick-code-span
@@ -232,6 +272,12 @@ def _executive_summary(state: SAPMAPState) -> list:
             f"{_count_snc_enforced(state)} (RFC-over-SNC — need a looted "
             f"PSE or operator SNC posture to reach them)")]
           if _count_snc_enforced(state) else []),
+        # WebSocket RFC — count of systems exposing /sap/bc/rfc (issue #305).
+        # Shown only when at least one system has a confirmed endpoint.
+        *([("WebSocket RFC endpoints",
+            f"{_count_wsrfc_available(state)} (reachable over HTTPS/WS — "
+            f"bypass of classic 33NN gateway path)")]
+          if _count_wsrfc_available(state) else []),
         ("SAP Cloud Connectors",
          f"{scc_count} ({scc_pwned} with cracked admin)" if scc_count else "0"),
         ("BTP subaccounts",
@@ -1783,6 +1829,55 @@ def _snc_identity_section(state: SAPMAPState) -> list:
             f"`{_esc(c.snc_identity or '?')}` | "
             f"{_esc(path)} | {_esc(reach_cell)} | "
             f"{_esc(c.looted_at or '?')} |")
+    out.append("")
+    return out
+
+
+def _wsrfc_section(state: SAPMAPState) -> list:
+    """WebSocket RFC posture per system (issue #305).
+
+    Markdown table — one row per non-SAProuter system that has been probed.
+    Includes the scheme (wss/ws), endpoint URL, TLS version/cipher when
+    present, operator override when set, and the classifier verdict.
+    Omitted entirely when nothing has been probed (empty / clean
+    landscapes).  Paired with ``_html_wsrfc_section`` for the HTML report
+    — the project's symmetric-section invariant from PR #288.
+    """
+    probed = []
+    for sid in sorted((state.nodes or {}).keys()):
+        n = (state.nodes or {}).get(sid)
+        if n is None or not getattr(n, "wsrfc_checked", False):
+            continue
+        probed.append((sid, n))
+    if not probed:
+        return []
+    out = ["## WebSocket RFC posture", ""]
+    out.append(
+        "RFC over WebSocket (SAP's **WebSocket RFC** / SM59 type `W`) rides "
+        "the ICM's HTTP/HTTPS port instead of the classic 33NN gateway, "
+        "so a system that exposes `/sap/bc/rfc` is reachable for RFC "
+        "through standard HTTPS infrastructure (reverse proxies, Web "
+        "Dispatcher, BTP edge) — including configurations where the "
+        "33NN gateway port is firewalled.  See the "
+        "[WebSocket-RFC wiki page] for operator context.")
+    out.append("")
+    out.append("| System | Scheme | Endpoint | TLS | Override | Verdict |")
+    out.append("| --- | --- | --- | --- | --- | --- |")
+    for sid, n in probed:
+        info = n.wsrfc_info or {}
+        scheme = info.get("scheme", "") or "—"
+        url = info.get("endpoint_url", "") or "—"
+        tls_v = info.get("tls_version", "") or ""
+        cipher = info.get("cipher", "") or ""
+        tls_cell = (f"{tls_v} · {cipher}" if tls_v and cipher
+                    else (tls_v or "—"))
+        override = n.wsrfc_override or "—"
+        cls = info.get("classification", "")
+        verdict = _WSRFC_POSTURE_LABEL.get(cls, cls or "—")
+        out.append(
+            f"| {_esc(sid)} | {_esc(scheme)} | "
+            f"{_esc(url) if url != '—' else '—'} | "
+            f"{_esc(tls_cell)} | {_esc(override)} | {_esc(verdict)} |")
     out.append("")
     return out
 
@@ -3355,6 +3450,11 @@ def build_markdown_report(state: SAPMAPState,
         sections.append("---")
         sections.append("")
         sections.extend(snc_identity_section)
+    wsrfc_section = _wsrfc_section(state)
+    if wsrfc_section:
+        sections.append("---")
+        sections.append("")
+        sections.extend(wsrfc_section)
     # Issue #85 — host-lock guardrail scoping section.  Placed late so it
     # reads as methodology/scoping context for the numbers above (which
     # exclude locked entities' live contact) rather than as a finding.
@@ -5122,6 +5222,72 @@ def _html_snc_identity_section(state: SAPMAPState) -> str:
         f'<tbody>{"".join(rows)}</tbody></table></section>')
 
 
+def _html_wsrfc_section(state: SAPMAPState) -> str:
+    """WebSocket RFC posture per system (issue #305) — HTML sibling of
+    ``_wsrfc_section``.
+
+    Returns ``''`` when no node has been probed, so the section is
+    simply omitted on empty / clean landscapes.
+    """
+    probed = []
+    for sid in sorted((state.nodes or {}).keys()):
+        n = (state.nodes or {}).get(sid)
+        if n is None or not getattr(n, "wsrfc_checked", False):
+            continue
+        probed.append((sid, n))
+    if not probed:
+        return ""
+    BADGE_STYLE = {
+        "success": "background:#d1fae5;color:#065f46",
+        "warning": "background:#fef3c7;color:#92400e",
+        "info":    "background:#dbeafe;color:#1e40af",
+        "neutral": "background:#e5e7eb;color:#374151",
+    }
+    rows = []
+    for sid, n in probed:
+        info = n.wsrfc_info or {}
+        scheme = (info.get("scheme", "") or "—")
+        url = info.get("endpoint_url", "") or "—"
+        tls_v = info.get("tls_version", "") or ""
+        cipher = info.get("cipher", "") or ""
+        tls_cell = (f"{tls_v} · {cipher}" if tls_v and cipher
+                    else (tls_v or "—"))
+        override = n.wsrfc_override or "—"
+        cls = info.get("classification", "")
+        verdict = _WSRFC_POSTURE_LABEL.get(cls, cls or "—")
+        badge = _WSRFC_POSTURE_BADGE.get(cls, "neutral")
+        rows.append(
+            f'<tr>'
+            f'<td class="mono"><b>{_hesc(sid)}</b></td>'
+            f'<td class="mono">{_hesc(scheme)}</td>'
+            f'<td class="mono" style="font-size:11px;word-break:break-all;'
+            f'max-width:260px"><code>{_hesc(url)}</code></td>'
+            f'<td style="font-size:11px">{_hesc(tls_cell)}</td>'
+            f'<td class="mono" style="font-size:11px">{_hesc(override)}</td>'
+            f'<td><span style="padding:2px 6px;border-radius:4px;'
+            f'{BADGE_STYLE.get(badge, BADGE_STYLE["neutral"])}">'
+            f'{_hesc(verdict)}</span></td>'
+            f'</tr>')
+    avail = _count_wsrfc_available(state)
+    return (
+        '<section id="sec-wsrfc">'
+        '<h2>📡 WebSocket RFC posture</h2>'
+        f'<p style="font-size:12px;color:#6b7280;margin:0 0 12px">'
+        f'<b>{avail}</b> of {len(probed)} probed system(s) expose '
+        f'<code>/sap/bc/rfc</code>.  WebSocket RFC (SM59 type <code>W</code>) '
+        f'carries RFC over HTTPS/WSS on the ICM, bypassing the classic '
+        f'33NN gateway path — a target with wsRFC is reachable for RFC '
+        f'through standard web infrastructure (reverse proxy, Web '
+        f'Dispatcher, BTP edge) even when the gateway port is firewalled.  '
+        f'See the WebSocket-RFC wiki page for operator context.  '
+        f'Capability floor: ABAP Platform 1909 (SAP KBA 3333728).</p>'
+        '<table class="grid">'
+        '<thead><tr><th>System</th><th>Scheme</th>'
+        '<th>Endpoint</th><th>TLS</th>'
+        '<th>Override</th><th>Verdict</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></section>')
+
+
 def _html_lock_section(state: SAPMAPState) -> str:
     """Issue #85 host-lock guardrail — HTML sibling of _lock_section.
 
@@ -5884,6 +6050,7 @@ def build_html_report(state: SAPMAPState,
     cloud_lat_section_html = _html_cloud_lateral_section(state)
     cert_dest_section_html = _html_cert_auth_destinations_section(state)
     snc_identity_section_html = _html_snc_identity_section(state)
+    wsrfc_section_html = _html_wsrfc_section(state)
     # Issue #85 — host-lock guardrail scoping section.
     lock_section_html = _html_lock_section(state)
     attack_coverage_html = _html_attack_coverage_section(state)
@@ -5933,6 +6100,8 @@ def build_html_report(state: SAPMAPState,
                               bool(cert_dest_section_html)),
         ("sec-snc-identity",  "🔐 SNC client identity (looted PSEs)",
                               bool(snc_identity_section_html)),
+        ("sec-wsrfc",         "📡 WebSocket RFC posture",
+                              bool(wsrfc_section_html)),
         ("sec-lock-guardrail", "🔒 Scoping & the host-lock guardrail",
                               bool(lock_section_html)),
         ("sec-medinfo",       "ℹ️ Medium & informational findings",
@@ -6248,6 +6417,7 @@ def build_html_report(state: SAPMAPState,
 
   {cert_dest_section_html}
   {snc_identity_section_html}
+  {wsrfc_section_html}
 
   {lock_section_html}
 

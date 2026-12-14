@@ -432,9 +432,10 @@ def clear_snc_identity() -> str:
 def configure_system(sid: str, system_type: str = "",
                      db_type: str = "", os_type: str = "",
                      saprouter: str = "",
-                     gw_source_ip: str = "", snc_partnername: str = "") -> str:
+                     gw_source_ip: str = "", snc_partnername: str = "",
+                     wsrfc_override: str = "") -> str:
     """Configure system metadata for a node (type, DB, OS, SAProuter,
-    GW source IP, SNC partner name).
+    GW source IP, SNC partner name, WSRFC URL override).
 
     Args:
         sid: Target system SID
@@ -447,6 +448,11 @@ def configure_system(sid: str, system_type: str = "",
             exploit on this node inherits it. Pass "-" to clear (auto-detect).
         snc_partnername: SNC partner name for authenticated SNC connections
             (mirrors the GUI "Add SNC Name" override). Pass "-" to clear.
+        wsrfc_override: WebSocket-RFC endpoint override (issue #305). Either
+            a bare path ("/other/rfc") that replaces the default
+            "/sap/bc/rfc" on the known ICM ports, or a full URL
+            ("wss://proxy.example:443/alt") that overrides host, port and
+            path. Pass "-" or "" to clear.
     """
     results = {}
     if system_type:
@@ -471,6 +477,10 @@ def configure_system(sid: str, system_type: str = "",
         results["snc_partnername"] = _api(
             "POST", f"/api/node/{sid}/set_snc_name",
             {"snc_partnername": "" if snc_partnername == "-" else snc_partnername})
+    if wsrfc_override:
+        results["wsrfc_override"] = _api(
+            "POST", f"/api/node/{sid}/set_wsrfc_override",
+            {"wsrfc_override": "" if wsrfc_override == "-" else wsrfc_override})
     return json.dumps(results)
 
 
@@ -560,6 +570,11 @@ def check_vulnerability(sid: str, vuln: str) -> str:
                 (SAP Note 3660969 — Java only; non-destructive probe)
             - cve_2020_6287: RECON Java user creation
             - cve_2022_22536: ICMAD HTTP smuggling
+            - wsrfc: WebSocket RFC endpoint detection at /sap/bc/rfc
+                (issue #305 — pre-auth HTTP WS-Upgrade probe across the
+                node's ICM HTTP/HTTPS ports; TLS-autodetected; not a
+                vulnerability, a transport-posture check. Capability
+                floor: ABAP Platform 1909 / SAP KBA 3333728)
             - linux_lpe: Linux root LPE viability
             - windows_lpe: Windows SYSTEM LPE viability
             - all_gw: Check all systems for GW vulnerability
@@ -567,6 +582,7 @@ def check_vulnerability(sid: str, vuln: str) -> str:
             - all_ms_info: Sweep MS text/dump info disclosure
             - all_cve_42884: Sweep CVE-2025-42884 (EP PCM JNDI injection)
             - all_cve_58240: Sweep CVE-2026-58240 (MS ASCS_GW rogue reg.)
+            - all_wsrfc: Sweep every system for /sap/bc/rfc
             - all_vulns: Full vulnerability sweep on all systems
               (includes ms_info and CVE-2026-58240)
     """
@@ -581,6 +597,7 @@ def check_vulnerability(sid: str, vuln: str) -> str:
         "all_cve_6287": "/api/actions/check_all_cve_6287",
         "all_cve_22536": "/api/actions/check_all_cve_22536",
         "all_cve_58240": "/api/actions/check_all_cve_58240",
+        "all_wsrfc": "/api/actions/check_all_wsrfc",
         "all_vulns": "/api/actions/check_all_vulns",
     }
     per_system = {
@@ -591,6 +608,7 @@ def check_vulnerability(sid: str, vuln: str) -> str:
         "cve_2025_42884": f"/api/node/{sid}/check_cve_2025_42884",
         "cve_2020_6287": f"/api/node/{sid}/check_cve_2020_6287",
         "cve_2022_22536": f"/api/node/{sid}/check_cve_2022_22536",
+        "wsrfc": f"/api/node/{sid}/check_wsrfc",
         "linux_lpe": f"/api/node/{sid}/check_linux_lpe",
         "windows_lpe": f"/api/node/{sid}/check_windows_lpe",
     }
