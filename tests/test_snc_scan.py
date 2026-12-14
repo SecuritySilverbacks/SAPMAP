@@ -314,10 +314,19 @@ def test_diag_snc_error_helper_is_specific():
     assert not sap_snc._diag_snc_error(b"")
 
 
-def test_scan_snc_diag_enabled_via_snc_error_reply(monkeypatch):
-    """Field capture against an SNC-enforced CSTB target: the server rejects
-    the plain probe and returns a DIAG 'Security Network Layer (SNC) error'
-    (UTF-16LE) with NO SAPSNCFrame.  Pre-fix this read as 'SNC: not enabled'."""
+def test_scan_snc_diag_text_only_signal_no_longer_greenlights(monkeypatch):
+    """Issue #330 — text-only "Security Network Layer (SNC) error"
+    reply used to stamp ``enabled=True`` (pinned the previous
+    behavior). The A4H lab 2026-12-14 proved that phrase also appears
+    on ``snc/enable=0`` kernels from the dispatcher's own diagnostic
+    text, so text alone is ambiguous. The reply is now recorded in
+    ``error`` so operators can still see the signal, but the badge
+    only greenlights on a proper ACCEPT+non-zero-QoP handshake OR on
+    the authoritative gateway-port probe at 48NN.
+
+    This test previously pinned the broken behavior; keeping the same
+    scenario with the corrected expectation documents the regression
+    the fix closes."""
     msg = "Security Network Layer (SNC) error".encode("utf-16-le")
     body = b"\x00\x02\x00\x01\x00\x01\x00\x00" + msg
     reply = struct.pack("!I", len(body)) + body
@@ -326,12 +335,29 @@ def test_scan_snc_diag_enabled_via_snc_error_reply(monkeypatch):
 
     result = sap_snc.scan_snc_diag("1.2.3.4", 3200, timeout=1.0)
     assert result["checked"]
-    assert result["enabled"] is True, "SNC-error reply must be detected enabled"
-    assert "enabled" in sap_snc.format_summary(result)
+    assert result["enabled"] is False, \
+        ("Issue #330 — text-only SNC signal is ambiguous (fires on "
+         "snc/enable=0 dispatchers too, A4H 2026-12-14); do not "
+         "greenlight from text alone")
+    assert "snc_text_marker_without_frame" in result["error"]
+    # format_summary now reports the probe-failed path because enabled
+    # is False AND error is non-empty — this is correct: the operator
+    # sees a specific "probe failed" reason, not a silent misleading
+    # negative.
+    summary = sap_snc.format_summary(result)
+    assert "probe failed" in summary or "not enabled" in summary
 
 
-def test_scan_snc_diag_rejected_frame_is_enabled(monkeypatch):
-    """A REJECTED (0x0c) SNCFrame still means SNC is enabled, not disabled."""
+def test_scan_snc_diag_rejected_frame_is_not_enabled(monkeypatch):
+    """Issue #330 — a REJECTED (0x0c) SAPSNCFrame means the carrier
+    SPEAKS SNCFrame but did not complete an ACCEPT. SAP NetWeaver's
+    DIAG dispatcher at 32NN links SNC wire handlers unconditionally
+    and will echo a non-ACCEPT frame regardless of ``snc/enable``;
+    treating that as "enabled" was the A4H false-positive root cause.
+    After #330, only ACCEPT + non-zero QoP greenlights.
+
+    This test previously pinned the broken behavior; the corrected
+    expectation documents the gate."""
     rej = sap_snc._build_snc_frame(
         flags=0x00, ext_fields=b"",
         frame_type=sap_snc.SNC_FRAME_REJECTED, mech_id=0)
@@ -339,4 +365,6 @@ def test_scan_snc_diag_rejected_frame_is_enabled(monkeypatch):
     monkeypatch.setattr(socket, "socket", lambda *a, **kw: fake)
 
     result = sap_snc.scan_snc_diag("1.2.3.4", 3200, timeout=1.0)
-    assert result["enabled"] is True
+    assert result["enabled"] is False
+    assert result["frame_type"] == sap_snc.SNC_FRAME_REJECTED
+    assert "non_accept_frame_type_0x0c" in result["error"]
