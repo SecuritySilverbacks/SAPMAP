@@ -387,20 +387,25 @@ def _wsrfc_params_for(node) -> dict:
     if bool(getattr(node, "wsrfc_disabled", False)):
         return {}
 
-    # PR 5g — wsRFC is OPT-IN.  Classic CPIC is the default transport
-    # for every authenticated RFC call.  Operators enable wsRFC per node
+    # wsRFC is OPT-IN per host. Classic CPIC is the default transport
+    # for every authenticated RFC call. Operators enable wsRFC per node
     # via ``wsrfc_opt_in=True`` (ctx-menu "Enable wsRFC for this host")
     # or by pinning an operator-chosen endpoint (``wsrfc_override`` set
-    # — pinning an endpoint IS an opt-in).  Motivation:
-    #   * wsRFC auto-promotion on modern S/4 (NW kernel 793+) broke the
-    #     SAPMAP-created-user verification flow — wsRFC appears to
-    #     enforce CODVN=H iSSHA-256 while classic CPIC accepts the
-    #     CODVN=G hashes SAPMAP writes via GW SAPXPG (lab-verified on
-    #     S4H kernel 758: same creds, CPIC OK, wsRFC "Name or password
-    #     incorrect").
+    # — pinning an endpoint IS an opt-in). Motivation:
+    #   * Classic CPIC works on every system SAPMAP has tested; wsRFC
+    #     is newer and still accumulating field-tested edge cases
+    #     (operator picks when they want it).
     #   * Self-signed lab certs were a dead-end for first-attempt UX
-    #     until PR 5f's remedy-rich error (still one click for the
-    #     operator — but default CPIC "just works" out of the box).
+    #     until the remedy-rich wsRFC error handler landed (still one
+    #     click for the operator — but default CPIC "just works" out
+    #     of the box).
+    # (An earlier revision of this comment attributed the opt-in to a
+    # wsRFC CODVN=H enforcement hypothesis — that story was
+    # disconfirmed by the JORIS-user lab on A4H 2026-12-14 and should
+    # NOT be reintroduced here. The real-world reason wsRFC-only
+    # logons intermittently fail on CODVN=H targets appears to be
+    # password-expiration / security-policy mismatch, not the hash
+    # version itself.)
     # Scanner still probes + records ``wsrfc_info`` so the detection
     # record is visible on the detail panel and engagement report; this
     # gate only decides whether to USE the endpoint on the wire.
@@ -675,7 +680,7 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
             # flip.
             if available and not opt_in and not override and not disabled:
                 hint = (
-                    " — PR 5g: wsRFC is opt-in; the scanner found an "
+                    " — wsRFC is opt-in per host; the scanner found an "
                     "endpoint but no operator has enabled it on this "
                     "node.  Set wsrfc_opt_in=True (GUI ctx-menu "
                     "'Enable wsRFC for this host'), or pin a wsrfc_override "
@@ -1041,10 +1046,14 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
                     f"(wsrfc_disabled=True)")
             elif not bool(getattr(node, "wsrfc_opt_in", False)) and \
                     not (getattr(node, "wsrfc_override", "") or "").strip():
+                # Rebase resolution (#331 on top of #329):
+                # keep the #329 dedup wrapper + use #331's scrubbed
+                # banner string ("PR 5g" removed — internal label, not
+                # for operators).
                 _emit_wsrfc_inactive_once(
                     node, "opt_in_default",
                     f"[*] {node.sid}: wsRFC endpoint detected but "
-                    f"INACTIVE (opt-in required; PR 5g) — routing via "
+                    f"INACTIVE (opt-in required) — routing via "
                     f"classic CPIC.  Right-click &rarr; 'Enable wsRFC for "
                     f"this host' to activate, or pin a wsrfc_override URL")
             try:
@@ -1119,14 +1128,14 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
             # (RFCPING, get_attributes, …) on a wsRFC transport — the
             # HTTP Upgrade in connect_ws() establishes the WebSocket but
             # does NOT yet carry the credential frame.  Force the LOGON
-            # NOW by asking for the connection attributes, so a modern
-            # S/4 kernel's dual-auth check — the embedded RFCPING re-
-            # validates against USR02.PWDSALTEDHASH (CODVN=H) even when
-            # the LOGON itself authenticated via CODVN=F/G — surfaces at
-            # the dial seam where we KNOW it's a wsRFC call.  Without
-            # this, the error lands at ping_verbose() with no wsRFC
-            # context and the operator can't tell whether to flip
-            # wsRFC-side knobs or CPIC-side knobs.
+            # NOW by asking for the connection attributes, so any
+            # LOGON-time rejection (password-expiration, security-
+            # policy denial, auth-method mismatch — all observed in the
+            # field on modern NW kernels) surfaces at the dial seam
+            # where we KNOW it's a wsRFC call.  Without this, the error
+            # lands at ping_verbose() with no wsRFC context and the
+            # operator can't tell whether to flip wsRFC-side knobs or
+            # CPIC-side knobs.
             #
             # Not every backend / test fixture ships get_attributes();
             # treat its absence as "this backend handles its own LOGON
@@ -1148,13 +1157,16 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
             # ABAPRuntimeError via saprfclib's AbapSystemFailure → our
             # _translate_exception).  That one IS wsRFC-specific — the
             # server authenticated the LOGON frame but rejected the
-            # embedded RFCPING, which is a known modern-kernel quirk
-            # (CODVN=H enforcement on the embedded call vs CODVN=F/G
-            # acceptance on the LOGON basic-auth header).  Intercept it
-            # with a crisp "classic CPIC works; flip Disable wsRFC"
-            # remedy — same shape as a transport failure.  Everything
-            # ELSE (LogonError, CommunicationError, real credential-
-            # wrong errors) re-raises unwrapped.
+            # embedded RFCPING, which is a modern-kernel quirk whose
+            # root cause has NOT been pinned to any single mechanism
+            # (earlier revisions guessed at CODVN=H hash-version
+            # enforcement — disconfirmed on A4H 2026-12-14; more likely
+            # candidates are password-expiration policy and per-user
+            # security-policy settings).  Intercept it with a crisp
+            # "classic CPIC works; flip Disable wsRFC" remedy — same
+            # shape as a transport failure.  Everything ELSE
+            # (LogonError, CommunicationError, real credential-wrong
+            # errors) re-raises unwrapped.
             _msg = str(e)
             _is_wsrfc_embedded_logon = (
                 isinstance(e, _RFCError)

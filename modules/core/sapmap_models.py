@@ -980,18 +980,20 @@ class SAPNode:
     # by default), but kept so an operator can disable a node that
     # ALSO carries an override they don't want cleared.
     wsrfc_disabled: bool = False
-    # PR 5g of #305 — per-node OPT-IN for wsRFC.  Default False.
-    # PR 5g flipped the default transport policy: classic CPIC runs
-    # every authenticated RFC call unless the operator explicitly
-    # opts this node into wsRFC (or pins an operator ``wsrfc_override``
-    # URL — pinning an endpoint is itself an opt-in).  Motivation:
-    # (1) wsRFC auto-promotion broke the SAPMAP00 user-create flow on
-    #     modern S/4 (login/password_downwards_compatibility=0 — wsRFC
-    #     enforces CODVN=H, classic CPIC accepts CODVN=G hashes we
-    #     write), (2) self-signed lab certs were a dead-end before
-    #     PR 5f's hard-fail-with-remedy UX.  GUI ctx-menu
-    #     "Enable wsRFC for this host" toggles this; honoured by
-    #     scripting / MCP / REST.
+    # Per-node OPT-IN for wsRFC (#305).  Default False — classic CPIC
+    # runs every authenticated RFC call unless the operator explicitly
+    # opts this node into wsRFC (or pins a ``wsrfc_override`` URL —
+    # pinning an endpoint is itself an opt-in).  Motivation: classic
+    # CPIC is the universal fallback that works everywhere; wsRFC is
+    # newer and still accumulating field-tested edge cases (self-
+    # signed lab certs and auth-method mismatches have both bitten
+    # operators who left auto-promotion on).  Operator opts in when
+    # they want wsRFC on a given host.  GUI ctx-menu "Enable wsRFC
+    # for this host" toggles this; honoured by scripting / MCP / REST.
+    # (Historical note: an earlier revision attributed the opt-in to
+    # a wsRFC CODVN=H / CODVN=G hash-version enforcement hypothesis —
+    # that story was disconfirmed by the JORIS-user lab on A4H
+    # 2026-12-14 and should NOT be reintroduced here.)
     wsrfc_opt_in: bool = False
     # PR 5f of #305 — last authenticated-wsRFC dial failure, surfaced
     # on the node detail panel so an operator doesn't have to grep the

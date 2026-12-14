@@ -1655,8 +1655,8 @@ body {
            Classic CPIC is the default transport for authed RFC calls;
            operators flip this on per-node to route via wsRFC when the
            scanner found an endpoint. -->
-      <div class="ctx-item" data-action="enable_wsrfc" title="Toggle per-node wsRFC opt-in.  PR 5g: wsRFC is opt-in by default — classic CPIC runs every authed RFC call unless the operator flips this ON (or pins a wsrfc_override URL).  Enable when you want the dispatcher to route wsRFC on this node (requires a scanner-confirmed endpoint).">&#128225; Enable wsRFC for this host</div>
-      <div class="ctx-item" data-action="disable_wsrfc" title="Hard-off override — pins this node on classic CPIC permanently even if ``wsrfc_opt_in`` is True OR a ``wsrfc_override`` URL is pinned.  Belt-and-braces guard over the PR 5g default (which is already opt-in / off).  Use when an operator opted in or pinned an override and you want to force-off without clearing those fields.">&#9940; Disable wsRFC for this host</div>
+      <div class="ctx-item" data-action="enable_wsrfc" title="Toggle per-node wsRFC opt-in. wsRFC is opt-in by default — classic CPIC runs every authed RFC call unless the operator flips this ON (or pins a wsrfc_override URL). Enable when you want the dispatcher to route wsRFC on this node (requires a scanner-confirmed endpoint).">&#128225; Enable wsRFC for this host</div>
+      <div class="ctx-item" data-action="disable_wsrfc" title="Hard-off override — pins this node on classic CPIC permanently even if wsrfc_opt_in is True OR a wsrfc_override URL is pinned. Belt-and-braces guard over the default (which is already opt-in / off). Use when an operator opted in or pinned an override and you want to force-off without clearing those fields.">&#9940; Disable wsRFC for this host</div>
     </div>
   </div>
   <div class="ctx-sep"></div>
@@ -13019,7 +13019,7 @@ function showDetails(sid, opts) {
       } else {
         // PR 5g default — no opt-in, no override → classic CPIC.
         dispatchRow =
-          '<div class="detail-row"><span class="detail-key" title="PR 5g — wsRFC is opt-in. Classic CPIC handles every authed RFC call unless the operator right-clicks → \'Enable wsRFC for this host\' (or pins a wsrfc_override URL).">Dispatch routing</span><span class="detail-val" style="color:#8b949e">classic CPIC (default — opt-in required for wsRFC)</span></div>';
+          '<div class="detail-row"><span class="detail-key" title="wsRFC is opt-in per host. Classic CPIC handles every authed RFC call unless the operator right-clicks → \'Enable wsRFC for this host\' (or pins a wsrfc_override URL).">Dispatch routing</span><span class="detail-val" style="color:#8b949e">classic CPIC (default — opt-in required for wsRFC)</span></div>';
       }
       const lastErrorRow = (n.wsrfc_last_dial_error && String(n.wsrfc_last_dial_error).trim())
         ? '<div class="detail-row"><span class="detail-key" title="Last authenticated wsRFC dial error. Right-click &rarr; Trust wsRFC cert for this host (lab self-signed), OR Disable wsRFC for this host (pin on classic CPIC).">Last dial error</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#f85149">' + escHtml(String(n.wsrfc_last_dial_error)) + '</span></div>'
@@ -16724,14 +16724,19 @@ function showCredModal(sid) {
       banner.style.borderLeftColor = '#f0883e';
       banner.style.display = '';
     } else if (wsrfcOptInOff) {
-      // PR 5g — the common default on a freshly-scanned node.
+      // Common default on a freshly-scanned node. End-user wording:
+      // no internal PR references, no hypothesis-shaped reasons the
+      // lab later disproved (the earlier "CODVN=H enforcement" story
+      // was refuted by the JORIS user on A4H — CODVN=H populated,
+      // classic CPIC still works).
       banner.innerHTML =
         '&#128225; <strong>wsRFC detected</strong> at '
         + escHtml((n.wsrfc_info && n.wsrfc_info.endpoint_url) || '/sap/bc/rfc')
         + ' &mdash; <strong>INACTIVE (opt-in required)</strong>.<br>'
-        + 'Classic CPIC on the 33NN gateway will handle this logon — '
-        + 'this is the PR 5g default, since wsRFC auto-promotion broke '
-        + 'the SAPMAP user-create flow on modern S/4 (CODVN=H enforcement).<br>'
+        + 'Classic CPIC on the 33NN gateway will handle this logon. '
+        + 'wsRFC is opt-in per host so you choose when to use it — '
+        + 'classic CPIC is the universal fallback and works on every '
+        + 'system SAPMAP has tested.<br>'
         + 'To activate wsRFC for this host: right-click the node &rarr; '
         + '<strong>Enable wsRFC for this host</strong>.';
       banner.style.borderLeftColor = '#8b949e';
