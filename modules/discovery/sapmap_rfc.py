@@ -7874,8 +7874,9 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
                              target_gw_port: str = "",
                              creds: Credentials = None,
                              *,
-                             snc_partnername: str = "") -> dict:
-    """Create a TCP/IP destination for remote sapxpg execution.
+                             snc_partnername: str = "",
+                             method: str = "A") -> dict:
+    """Create a TCP/IP destination for sapxpg execution.
 
     Args:
         node: source SAP system to create the destination on
@@ -7887,23 +7888,38 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
             registered-program connection the destination will make
             has to be SNC-secured itself — otherwise the gateway
             refuses it even on the right port (part 2 of #172, the
-            SDEST E 017 symptom).  Pass the target's SNC partner name
+            SDEST E 017 symptom).  Only meaningful when ``method="E"``
+            (``"A"`` runs the program locally with no network leg to
+            secure).  Pass the target's SNC partner name
             (``node.snc_partnername``) and this routine adds
             ``SNC_ACTIVE=X`` plus a nested ``SNC_PARAMETER`` struct
             (``SNC_QOP=8`` / ``SNC_PNAME``) to the create call.
-            Empty / omitted = non-SNC destination (the pre-#172
-            behaviour; wire-compatible).  The gate is intentionally
-            just ``if snc_partnername:`` — the SM59 record's SNC
-            fields describe the server→target leg (how the server's
-            gateway secures its registered-program connection), which
-            is independent of SAPMAP's OWN logon-level SNC posture
-            (``_snc_params_for``).  Both are legitimate on a mixed
-            landscape: pyrfc creds for the source, SNC for the
-            target.  The SOAP envelope path uses the same simple
-            gate, so both transports produce identical SM59 records
-            for identical operator input.
-            Field shape confirmed by @supersache against a live
-            lab (SNC_PARAMETER sub-struct, SNC_QOP=8 = max).
+            Empty / omitted = non-SNC destination (wire-compatible).
+        method: SM59 "Activation Type" of the destination.
+            - ``"A"`` = **Start on Application Server** (default).
+              The program runs on whichever AS handles the RFC call
+              — the SAP work process forks ``PROGRAM`` directly. No
+              gateway ACL (``reginfo`` / ``secinfo``) check runs
+              because there is no registered-program network leg to
+              authorize. Use for self-referencing destinations (OS
+              command execution on the node you're logged into) —
+              this is the common SAPMAP case and the fix for the
+              A4H lab 2026-12-14 "no authorization" bug: SAPMAP's
+              previous ``METHOD="E"`` triggered the gateway ACL on
+              kernel-916 systems with no ``reginfo`` configured.
+              Verified against an A4H trial image by the operator:
+              the "Start on Application Server" destination works
+              while an equivalent "Start on Explicit Host" one fails
+              with "Program cannot be started on the host; no
+              authorization" (cmRc=20, RC=676).
+            - ``"E"`` = **Start on Explicit Host**. The source
+              system's gateway launches ``PROGRAM`` on
+              ``target_host`` via its registered-program mechanism.
+              ``SERVER_NAME``, ``GATEWAY_HOST``, ``GATEWAY_SERVICE``
+              are written to the SM59 record and the gateway's
+              ``reginfo`` / ``secinfo`` ACL decides whether to
+              honour the launch. Use for cross-SID pivoting and for
+              authorized remote sapxpg targets.
 
     Returns dict with: success, message, dest_name
     """
@@ -7913,12 +7929,12 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
 
     result = {"success": False, "message": "", "dest_name": dest_name}
 
-    # Simple gate: driven only by the target's partner name — the
-    # destination record's SNC fields describe the server→target leg,
-    # independent of how SAPMAP itself talks to the source.  Matches
-    # the SOAP envelope builder so both transports stay in lockstep.
+    # SNC is only meaningful for Explicit-Host (network leg). Silently
+    # skip SNC fields for Application-Server mode — SAP's kernel
+    # rejects SNC_ACTIVE on a method=A record with "SNC not allowed
+    # for local execution" on some releases.
     snc_kwargs = {}
-    if snc_partnername:
+    if method == "E" and snc_partnername:
         snc_kwargs = {
             "SNC_ACTIVE": "X",
             "SNC_PARAMETER": {
@@ -7927,20 +7943,28 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
             },
         }
 
+    # Build the FM kwargs selectively. For METHOD="A" (Start on
+    # Application Server) the SERVER_NAME / GATEWAY_HOST /
+    # GATEWAY_SERVICE fields are meaningless — the program runs on
+    # the local AS — so we omit them to produce a clean SM59 record
+    # that matches what an operator would create by hand.
+    fm_kwargs = dict(
+        NAME=dest_name,
+        DESCRIPTION=f"TCP/IP CONNECTION TO {target_sid or target_host}",
+        METHOD=method,
+        PROGRAM="sapxpg",
+        CPIC_TIMEOUT="20",
+        **snc_kwargs,
+    )
+    if method == "E":
+        fm_kwargs["SERVER_NAME"] = target_host
+        fm_kwargs["GATEWAY_HOST"] = target_host
+        fm_kwargs["GATEWAY_SERVICE"] = gw_service
+
     try:
         with _get_connection(node, creds) as conn:
             create_result = conn.call(
-                DEST_RFC_TCPIP_CREATE,
-                NAME=dest_name,
-                DESCRIPTION=f"TCP/IP CONNECTION TO {target_sid or target_host}",
-                SERVER_NAME=target_host,
-                GATEWAY_HOST=target_host,
-                GATEWAY_SERVICE=gw_service,
-                METHOD="E",
-                PROGRAM="sapxpg",
-                CPIC_TIMEOUT="20",
-                **snc_kwargs,
-            )
+                DEST_RFC_TCPIP_CREATE, **fm_kwargs)
             # Check result
             ret = create_result.get("RETURN", {})
             if isinstance(ret, dict) and ret.get("TYPE", "") in ("E", "A"):
@@ -7949,8 +7973,10 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
                 result["success"] = True
                 result["message"] = f"TCP/IP destination {dest_name} created"
                 snc_tag = " SNC" if snc_kwargs else ""
-                print(f"[+] {node.sid}: Created TCP/IP dest {dest_name} → "
-                      f"{target_host} (gw={gw_service}{snc_tag})")
+                where = (f"local (method=A)" if method == "A"
+                          else f"{target_host} (gw={gw_service}{snc_tag})")
+                print(f"[+] {node.sid}: Created TCP/IP dest {dest_name} "
+                      f"→ {where}")
     except Exception as e:
         result["message"] = format_rfc_exception(e)
         print(f"[-] {node.sid}: TCP/IP dest creation error: {format_rfc_exception(e)}")

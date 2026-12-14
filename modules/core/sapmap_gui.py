@@ -19658,6 +19658,10 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     gateway_service=gw_port,
                     description=(f"TCP/IP CONNECTION TO "
                                  f"{target_sid or tgt_host}"),
+                    # Cross-SID pivot: explicit remote host launch.
+                    # Keeps the SOAP branch in step with the pyrfc
+                    # branch below (both pass method="E").
+                    method="E",
                     snc_partnername=_tgt_snc_name)
                 # Mirror the pyrfc path's SNC-aware print so the
                 # operator can see from the console whether SNC was
@@ -19668,10 +19672,20 @@ def create_app(api: SAPMAPApi) -> Bottle:
                           f"{dest_name_guess} → {tgt_host} "
                           f"(gw={gw_port}{_snc_tag}) via SOAP-RFC")
             else:
+                # Cross-SID pivot — explicit remote-host launch
+                # (method="E"). The default on create_tcpip_destination
+                # is method="A" (Start on Application Server), which is
+                # the right call for the SELF-referencing exec path in
+                # execute_local_command but wrong here: we DO want the
+                # source gateway to launch sapxpg on tgt_host, not on
+                # the source AS. Pass method="E" so SERVER_NAME /
+                # GATEWAY_HOST / GATEWAY_SERVICE land in the SM59
+                # record.
                 result = sapmap_rfc.create_tcpip_destination(
                     node, tgt_host, target_sid=target_sid,
                     target_gw_port=gw_port, creds=creds,
                     snc_partnername=_tgt_snc_name,
+                    method="E",
                 )
             if not result["success"]:
                 print(f"[-] Failed: {result['message']}")
