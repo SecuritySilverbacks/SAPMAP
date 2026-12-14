@@ -44,7 +44,11 @@ def test_wsrfc_params_full_url_override():
     n.wsrfc_override = "wss://proxy.example:12345/alt/rfc"
     n.wsrfc_tls_verify = False
     p = sapmap_rfc._wsrfc_params_for(n)
-    assert p == {
+    # PR 5f of #305 — ``_ws_scheme`` is now returned too (operator log
+    # honesty).  Pin the saprfclib-kwarg subset here; the dedicated PR 5f
+    # test file (``test_wsrfc_operator_ux_pr5f.py``) covers the scheme
+    # resolution rules.
+    assert {k: v for k, v in p.items() if not k.startswith("_")} == {
         "wshost": "proxy.example",
         "wsport": 12345,
         "ws_path": "/alt/rfc",

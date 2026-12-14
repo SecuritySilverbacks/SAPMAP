@@ -247,14 +247,29 @@ def test_js_port_scheme_mirrors_python_canonical_table():
 
 
 def test_js_describe_sap_port_function_exists():
-    """The GUI Open Ports section uses describeSapPort(port, instNr)."""
+    """The GUI Open Ports section uses describeSapPort + labelForSapService.
+
+    PR 5f of #305 — the chip tooltip now prefers the scanner-stored
+    service label (``labelForSapService(entry.svc)``) over port
+    arithmetic (``describeSapPort(p, entry.nr)``), with arithmetic as
+    the fallback.  This test pins BOTH functions AND the ``||`` chain
+    in the Open Ports section (regression guard against the old
+    "describeSapPort only" bug where port 8000 serving HTTPS via
+    ``icm/server_port_<N>`` was mislabelled "ICM HTTP").
+    """
     html = Path(__file__).resolve().parent.parent / "modules" / "core" / "sapmap_html.py"
     html_src = html.read_text()
     assert "function describeSapPort(" in html_src
-    # Verify it's wired into the Open Ports pill tooltip
-    assert "describeSapPort(p, portInst.get(p))" in html_src, (
-        "describeSapPort is defined but not wired into the Open Ports "
-        "tooltip — issue #249.")
+    assert "function labelForSapService(" in html_src, (
+        "labelForSapService helper (PR 5f) is missing — the Open Ports "
+        "tooltip would fall back to port arithmetic alone, which "
+        "mislabels operator-remapped ports like 8000-as-HTTPS.")
+    # Verify both are wired into the Open Ports pill tooltip — stored
+    # scanner label wins, port arithmetic is the fallback.
+    assert "labelForSapService(entry.svc) || describeSapPort(p, entry.nr)" in html_src, (
+        "describeSapPort+labelForSapService chain is not wired into the "
+        "Open Ports tooltip — issue #249 / PR 5f.  The stored scanner "
+        "label MUST win over port arithmetic.")
 
 
 # ---------------------------------------------------------------------------
