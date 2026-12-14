@@ -386,6 +386,20 @@ def _map_step(step: dict) -> tuple:
             body["wsrfc_disabled"] = step["wsrfc_disabled"]
         if "wsrfc_opt_in" in step and step["wsrfc_opt_in"] is not None:
             body["wsrfc_opt_in"] = step["wsrfc_opt_in"]
+        # PR 5g follow-up (2026-12-14 mutex invariant): enforce
+        # mutual exclusion client-side so a scripted engagement that
+        # sets one flag without the paired clear cannot land in the
+        # (opt_in=True, disabled=True) inconsistency the ctx-menu fix
+        # closed for the GUI.  If the YAML author sets BOTH explicitly
+        # we honor it verbatim — that's deliberate operator intent.
+        _d = body.get("wsrfc_disabled")
+        _o = body.get("wsrfc_opt_in")
+        _d_on = _d is True or (isinstance(_d, str) and _d.strip().lower() in ("1", "true", "yes", "on"))
+        _o_on = _o is True or (isinstance(_o, str) and _o.strip().lower() in ("1", "true", "yes", "on"))
+        if _o_on and "wsrfc_disabled" not in body:
+            body["wsrfc_disabled"] = False
+        if _d_on and "wsrfc_opt_in" not in body:
+            body["wsrfc_opt_in"] = False
         return ("POST", f"/api/node/{target}/set_wsrfc_override", body, True)
 
     if action == "java_secstore":
