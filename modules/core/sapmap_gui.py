@@ -20,7 +20,8 @@ from bottle import Bottle, BaseRequest, request, response, static_file
 BaseRequest.MEMFILE_MAX = 512 * 1024 * 1024
 
 from sapmap_models import (SAPMAPState, SAPNode, InstanceInfo, RFCConnection,
-                           Credentials, CreatedUser, Finding, Severity)
+                           Credentials, CreatedUser, Finding, Severity,
+                           is_http_like, is_rfc_like, is_wsrfc)
 from sapmap_findings import emit_finding
 from sapmap_html import get_html
 import sapmap_scanner
@@ -525,6 +526,84 @@ def find_soap_rfc_route_for_node(state, target_node) -> dict:
             "via_destination": conn.destination_name,
         }
     return None
+
+
+def find_wsrfc_route_for_node(state, target_node) -> dict:
+    """Return a wsRFC route to ``target_node``, or None (issue #305 PR 3).
+
+    Returns a route the dispatcher can use to run authenticated RFC ops
+    over the WebSocket transport instead of the classic 33NN gateway.
+    Mirrors ``find_soap_rfc_route_for_node`` but anchored on the target
+    node's OWN wsRFC discovery state (scanner's ``wsrfc_available`` +
+    ``wsrfc_info``, or operator-pinned ``wsrfc_override``) rather than
+    on a trust edge's ``conn.conn_type == "wsrfc"`` — because wsRFC
+    reachability is a pre-auth property of the target, not a destination
+    we have to discover on another system first.
+
+    The route is viable when:
+      * the target node has either ``wsrfc_available = True`` (the
+        scanner confirmed /sap/bc/rfc on at least one ICM port) OR
+        ``wsrfc_override`` set to a resolvable endpoint
+      * a verified credential exists for the target (either an
+        explicitly verified ``Credentials`` entry or a SAPMAP-created
+        user with a working password)
+
+    Returns::
+
+        {
+          "host": <str>, "port": <int>, "path": <str>,
+          "tls_verify": <bool>,
+          "client": <str>, "user": <str>, "password": <str>,
+          "via_destination": "wsrfc",   # for log messages
+        }
+
+    Callers (``execute_os_command``, authed BAPI fan-out) use this to
+    dispatch over wsRFC when the 33NN gateway is unreachable OR when
+    the operator explicitly prefers the WS transport.  Returns ``None``
+    when no viable route exists — caller falls back to CPIC / SXPG.
+    """
+    if not target_node or not state:
+        return None
+
+    # Resolve endpoint via the same helper the authed path uses.  The
+    # import is lazy to avoid a circular (sapmap_rfc → sapmap_gui) at
+    # module load.
+    try:
+        from sapmap_rfc import _wsrfc_params_for
+    except ImportError:
+        return None
+    ws_params = _wsrfc_params_for(target_node)
+    if not ws_params:
+        return None
+
+    # Find a credential that works on this target.  Prefer an
+    # explicitly ``verified`` Credentials entry (operator confirmed OR
+    # an earlier check_credentials proved it); fall back to a
+    # SAPMAP-created user (which by definition has a working password
+    # since we just created it).
+    cred = None
+    for c in (target_node.credentials or []):
+        if getattr(c, "verified", False) and c.username and c.password:
+            cred = c
+            break
+    if cred is None:
+        for u in (getattr(target_node, "created_users", None) or []):
+            if u.username and u.password:
+                cred = u
+                break
+    if cred is None:
+        return None
+
+    return {
+        "host":        ws_params["wshost"],
+        "port":        int(ws_params["wsport"]),
+        "path":        ws_params["ws_path"],
+        "tls_verify":  bool(ws_params.get("ws_tls_verify", True)),
+        "client":      getattr(cred, "client", "") or "000",
+        "user":        getattr(cred, "username", ""),
+        "password":    getattr(cred, "password", ""),
+        "via_destination": "wsrfc",
+    }
 
 
 def _node_icm_endpoint(state, node):
@@ -13782,7 +13861,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # Type H/G connections don't populate target_host/target_ip —
                 # the host lives inside http_url.  Extract it so the self-
                 # check doesn't default to is_self=True on empty strings.
-                if not th and not ti and conn.conn_type == "http" and conn.http_url:
+                if not th and not ti and is_http_like(conn) and conn.http_url:
                     try:
                         from urllib.parse import urlparse as _urlparse
                         _parsed_host = (_urlparse(conn.http_url).hostname or "").strip()
@@ -13811,7 +13890,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     # so find_node_by_host can resolve the target.
                     _th = conn.target_host or ""
                     _ti = conn.target_ip or ""
-                    if not _th and not _ti and conn.conn_type == "http" and conn.http_url:
+                    if not _th and not _ti and is_http_like(conn) and conn.http_url:
                         try:
                             from urllib.parse import urlparse as _up
                             _url_host = (_up(conn.http_url).hostname or "").strip()
@@ -13850,7 +13929,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     return
                 host = conn.target_ip or conn.target_host or ""
                 # HTTP connections carry the host in http_url only.
-                if not host and conn.conn_type == "http" and conn.http_url:
+                if not host and is_http_like(conn) and conn.http_url:
                     try:
                         from urllib.parse import urlparse as _up2
                         host = (_up2(conn.http_url).hostname or "").strip()
@@ -13870,7 +13949,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # empty; ping-returned remote_instance_nr (identity
                 # probe) still wins below when it fires.
                 if (inst == "00" and not conn.target_instance_nr
-                        and conn.conn_type == "http" and conn.http_url):
+                        and is_http_like(conn) and conn.http_url):
                     _derived = _derive_inst_from_url_port(conn.http_url)
                     if _derived:
                         inst = _derived
@@ -13898,7 +13977,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 # probes the wrong port entirely.  http_dest_ping is
                 # the correct path: TCP+GET on the URL, ICF-NF marker
                 # lift, Note 1177315 reinterpretation.
-                if conn.conn_type == "http":
+                if is_http_like(conn):
                     ping = sapmap_rfc.http_dest_ping(conn, timeout=5.0)
                 elif soap_session is not None:
                     # Phase 3b: route DEST_CHECK_CONNECTION through SOAP
@@ -13975,7 +14054,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
                     # For HTTP connections without instance from ping,
                     # fall back to direct HTTP probe.
-                    if (conn.conn_type == "http"
+                    if (is_http_like(conn)
                             and conn.http_url
                             and not ping_inst):
                         try:
@@ -14152,7 +14231,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     # prefer the instance_nr from the HTTP probe
                     # (RFC_SYSTEM_INFO / error page) over guessing
                     # from the port number.
-                    if conn.conn_type == "http" and conn.http_url:
+                    if is_http_like(conn) and conn.http_url:
                         try:
                             from urllib.parse import urlparse as _up3
                             _purl = _up3(conn.http_url)
@@ -14267,7 +14346,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     discovered[key]["remote_sid"] = dest_sid
                     api.state.add_connection(conn)
                     time.sleep(1.2)  # longer pause for new system discovery
-                    label = ("HTTP" if conn.conn_type == "http"
+                    label = ("HTTP" if is_http_like(conn)
                              else "RFC")
                     print(f"[+] Discovered {dest_sid} via {label} dest "
                           f"({remote_host}/{host}, "
@@ -16489,22 +16568,29 @@ def create_app(api: SAPMAPApi) -> Bottle:
         # gateway / sxpg methods can transparently fall back to HTTP
         # when the gateway port is firewalled.
         soap_route = find_soap_rfc_route_for_node(api.state, node)
+        # Issue #305 PR 3: also discover any wsRFC route (the newer
+        # HTTPS-wrapped CPIC transport, SM59 type W).  Resolves from
+        # node.wsrfc_available + a verified credential; the dispatcher
+        # prefers it over CPIC when the 33NN gateway is unreachable.
+        wsrfc_route = find_wsrfc_route_for_node(api.state, node)
 
         if method == "gateway":
             if not node.gw_vulnerable:
                 return json.dumps({"error": "Gateway not vulnerable on this system"})
             result = sapmap_exploit.execute_os_command(
-                node, command, params, soap_route=soap_route)
+                node, command, params, soap_route=soap_route,
+                wsrfc_route=wsrfc_route)
         elif method == "sxpg":
             creds = node.best_credentials()
-            if not creds and not soap_route:
+            if not creds and not soap_route and not wsrfc_route:
                 return json.dumps({"error": "No credentials available"})
-            # Prefer SOAP-RFC when the gateway is down (or when we have
-            # no pyrfc creds but DO have a SOAP route) — execute_os_command
-            # handles the gateway-reachability gate internally.
+            # Prefer SOAP-RFC or wsRFC when the gateway is down (or when
+            # we have no pyrfc creds but DO have an HTTP route) —
+            # execute_os_command handles the gateway-reachability gate.
             result = sapmap_exploit.execute_os_command(
                 node, command, params, creds=creds,
-                soap_route=soap_route, prefer="sxpg")
+                soap_route=soap_route, wsrfc_route=wsrfc_route,
+                prefer="sxpg")
         elif method == "soap_rfc":
             if not soap_route:
                 return json.dumps({"error":
@@ -16514,6 +16600,17 @@ def create_app(api: SAPMAPApi) -> Bottle:
             result = sapmap_exploit.execute_os_command(
                 node, command, params, soap_route=soap_route,
                 prefer="soap_rfc")
+        elif method == "wsrfc":
+            if not wsrfc_route:
+                return json.dumps({"error":
+                    "No WebSocket-RFC route to this node — the target "
+                    "needs a confirmed /sap/bc/rfc endpoint (scanner "
+                    "set wsrfc_available OR operator set wsrfc_override) "
+                    "AND a verified ABAP credential"})
+            creds = node.best_credentials()
+            result = sapmap_exploit.execute_os_command(
+                node, command, params, creds=creds,
+                wsrfc_route=wsrfc_route, prefer="wsrfc")
         elif method == "cve_31324":
             if not node.cve_2025_31324_vulnerable:
                 return json.dumps({"error": "CVE-2025-31324 not confirmed — "

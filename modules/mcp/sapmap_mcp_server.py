@@ -745,7 +745,20 @@ def exec_command(sid: str, cmdline: str, method: str = "gateway",
         sid: Target system SID (must be pwned)
         cmdline: Shell command to execute
         method: Execution channel — gateway, sxpg, cve_31324, cve_42884,
-            sapcontrol
+            sapcontrol, soap_rfc, wsrfc.
+            * ``sxpg`` — authenticated SXPG_STEP_XPG_START over CPIC/33NN
+              (1 SAL event)
+            * ``soap_rfc`` — SXPG_STEP_XPG_START over SOAP-RFC on
+              /sap/bc/soap/rfc (same SAL footprint as sxpg; use when
+              the 33NN gateway is firewalled)
+            * ``wsrfc`` (issue #305 PR 3) — SXPG_STEP_XPG_START over
+              WebSocket RFC on /sap/bc/rfc.  Requires the node to have
+              a verified wsRFC endpoint (either operator-pinned
+              ``wsrfc_override`` or scanner-confirmed
+              ``wsrfc_available``) AND a verified ABAP credential.
+              Works on firewalled Java-only boxes where neither CPIC
+              nor SOAP-RFC are reachable.  Capability floor: ABAP
+              Platform 1909 (SAP KBA 3333728).
         confirm: Must be true to execute
     """
     if (ro := _read_only_guard()):

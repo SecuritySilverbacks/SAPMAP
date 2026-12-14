@@ -3091,6 +3091,7 @@ body {
           <option value="gateway">Gateway (unauthenticated)</option>
           <option value="sxpg">SXPG (via any SAP user)</option>
           <option value="soap_rfc" id="term-method-soap-rfc">SXPG over SOAP-RFC (HTTP only — for firewalled gateway)</option>
+          <option value="wsrfc" id="term-method-wsrfc" title="SXPG over WebSocket RFC (HTTPS/WSS on /sap/bc/rfc — issue #305). Works where neither CPIC nor SOAP-RFC are reachable but the ICM is. Needs a confirmed wsRFC endpoint on the target + a verified ABAP credential.">SXPG over WebSocket RFC (HTTPS /sap/bc/rfc)</option>
           <option value="cve_31324">CVE-2025-31324 (Java unauth)</option>
           <option value="winlpe_system" id="term-method-winlpe">&#128293; NT AUTHORITY\SYSTEM (via Windows LPE)</option>
           <option value="linuxlpe_root" id="term-method-linuxlpe">&#128293; root (via Linux LPE)</option>
@@ -18750,6 +18751,20 @@ function showTerminalModal(sid) {
   };
   addT('gateway', 'Gateway (unauthenticated)', !hasGw);
   if (isAbapT) addT('sxpg', 'SXPG (via any SAP user)', !hasAbapUser);
+  // WebSocket RFC (issue #305 PR 3) — route SXPG over /sap/bc/rfc.
+  // Enabled when the target has a confirmed wsRFC endpoint AND a
+  // verified ABAP credential (same contract as find_wsrfc_route_for_node
+  // on the backend).
+  const hasWsrfc = !!(n && (n.wsrfc_available || (n.wsrfc_override || '').trim()));
+  const hasVerifiedAbapCred = n && (n.credentials || []).some(
+    c => c && c.verified && c.username && c.password);
+  const hasWsrfcRoute = isAbapT && hasWsrfc
+                        && (hasVerifiedAbapCred || hasAbapUser);
+  addT('wsrfc',
+       hasWsrfcRoute
+         ? 'SXPG over WebSocket RFC (HTTPS /sap/bc/rfc)'
+         : 'SXPG over WebSocket RFC — no route (needs wsRFC endpoint + verified cred)',
+       !hasWsrfcRoute);
   addT('cve_31324', 'CVE-2025-31324 (Java unauth)', !hasCve);
   addT('cve_42884', 'CVE-2025-42884 (Java EP PCM JNDI)', !hasCve42884);
   // SAPControl OSExecute — enabled when there's an incoming Type-G
