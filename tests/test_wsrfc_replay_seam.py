@@ -182,6 +182,7 @@ def test_propagate_dispatches_wsrfc_route_to_rfc_replay(monkeypatch):
     n = SAPNode(sid="TGT", ip="10.0.0.1")
     n.instances = [InstanceInfo(instance_nr="00", hostname="10.0.0.1")]
     n.wsrfc_available = True
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000,
                     "path": "/sap/bc/rfc", "scheme": "wss"}
 
@@ -222,6 +223,7 @@ def test_propagate_skips_rfc_leg_on_router_asymmetry(monkeypatch):
     n = SAPNode(sid="TGT", ip="10.0.0.1")
     n.instances = [InstanceInfo(instance_nr="00", hostname="10.0.0.1")]
     n.wsrfc_available = True
+    n.wsrfc_opt_in = True  # PR 5g — opt-in so the via_saprouter guard engages
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000,
                     "path": "/sap/bc/rfc", "scheme": "wss",
                     "via_saprouter": True,

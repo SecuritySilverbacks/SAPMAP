@@ -70,6 +70,7 @@ def test_wsrfc_params_bare_path_combines_with_scanner_info():
 def test_wsrfc_params_scanner_verdict_only():
     n = SAPNode(sid="S4H", ip="10.0.0.2")
     n.wsrfc_available = True
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.wsrfc_info = {
         "endpoint_url": "wss://10.0.0.2:8000/sap/bc/rfc",
         "host": "10.0.0.2", "port": 8000, "path": "/sap/bc/rfc",
@@ -172,6 +173,7 @@ def test_get_connection_wsrfc_drops_saprouter_and_forces_pure(monkeypatch):
                  instances=[InstanceInfo(instance_nr="00", ip="10.0.0.1")])
     n.saprouter = "/H/router/S/3299/W/x"
     n.wsrfc_available = True
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.wsrfc_info = {"host": "10.0.0.1", "port": 443, "path": "/sap/bc/rfc"}
     with sapmap_rfc._get_connection(
             n, Credentials(username="u", password="p", client="001",

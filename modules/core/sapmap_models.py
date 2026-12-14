@@ -972,14 +972,27 @@ class SAPNode:
     # trust store doesn't recognise.
     wsrfc_tls_verify: bool = True
     # PR 5f of #305 — node-level "never use wsRFC" switch.  Default
-    # False (wsRFC is tried first when available, current behavior).
-    # When True, ``_wsrfc_resolve_route`` returns LEGACY even for a
-    # scanner-confirmed endpoint — operators toggle this to pin a
-    # node on classic CPIC permanently without clearing the detection
-    # record (which they may still want visible in the GUI / report).
-    # Honoured by scripting / MCP / REST + GUI ctx-menu "Disable wsRFC
-    # for this host".
+    # False.  When True, ``_wsrfc_resolve_route`` returns LEGACY even
+    # when the operator has opted in (PR 5g) or pinned an override
+    # (hard-off semantic).  Operators toggle this via GUI ctx-menu
+    # "Disable wsRFC for this host" / scripting / MCP / REST.  After
+    # PR 5g this is a belt-and-braces guard (wsRFC is already off
+    # by default), but kept so an operator can disable a node that
+    # ALSO carries an override they don't want cleared.
     wsrfc_disabled: bool = False
+    # PR 5g of #305 — per-node OPT-IN for wsRFC.  Default False.
+    # PR 5g flipped the default transport policy: classic CPIC runs
+    # every authenticated RFC call unless the operator explicitly
+    # opts this node into wsRFC (or pins an operator ``wsrfc_override``
+    # URL — pinning an endpoint is itself an opt-in).  Motivation:
+    # (1) wsRFC auto-promotion broke the SAPMAP00 user-create flow on
+    #     modern S/4 (login/password_downwards_compatibility=0 — wsRFC
+    #     enforces CODVN=H, classic CPIC accepts CODVN=G hashes we
+    #     write), (2) self-signed lab certs were a dead-end before
+    #     PR 5f's hard-fail-with-remedy UX.  GUI ctx-menu
+    #     "Enable wsRFC for this host" toggles this; honoured by
+    #     scripting / MCP / REST.
+    wsrfc_opt_in: bool = False
     # PR 5f of #305 — last authenticated-wsRFC dial failure, surfaced
     # on the node detail panel so an operator doesn't have to grep the
     # log to see WHY wsRFC hard-failed (e.g. CERTIFICATE_VERIFY_FAILED
@@ -1664,6 +1677,7 @@ class SAPNode:
             "wsrfc_rfcdes_entries": list(self.wsrfc_rfcdes_entries),
             "wsrfc_tls_verify": self.wsrfc_tls_verify,
             "wsrfc_disabled": self.wsrfc_disabled,
+            "wsrfc_opt_in": self.wsrfc_opt_in,
             "wsrfc_last_dial_error": self.wsrfc_last_dial_error,
             "scc_links": list(self.scc_links),
             "rfcsysacl_entries": list(self.rfcsysacl_entries),
@@ -1832,6 +1846,7 @@ class SAPNode:
             wsrfc_rfcdes_entries=list(d.get("wsrfc_rfcdes_entries", [])),
             wsrfc_tls_verify=d.get("wsrfc_tls_verify", True),
             wsrfc_disabled=d.get("wsrfc_disabled", False),
+            wsrfc_opt_in=d.get("wsrfc_opt_in", False),
             wsrfc_last_dial_error=d.get("wsrfc_last_dial_error", ""),
             scc_links=list(d.get("scc_links", [])),
             rfcsysacl_entries=list(d.get("rfcsysacl_entries", [])),

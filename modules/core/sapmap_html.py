@@ -1651,7 +1651,12 @@ body {
            The explanatory "(insecure toggle)" hint lives in the tooltip,
            not the item text, so ⌘F for the error-message quote lands here. -->
       <div class="ctx-item" data-action="trust_wsrfc_cert" title="Toggle TLS cert verification for wsRFC dials on this host (insecure toggle).  ⚠ INSECURE when off — a MITM with a bogus cert harvests credentials.  Default is fail-closed per project memory btp_tls_certifi_238; only toggle for lab self-signed certs.  PR 5f.">&#128273; Trust wsRFC cert for this host</div>
-      <div class="ctx-item" data-action="disable_wsrfc" title="Pin this node on classic CPIC permanently — the dispatcher skips wsRFC even when the scanner left a confirmed endpoint.  Use when wsRFC is detected but you want CPIC for this one node (saved in the .sapmap file, persists across reloads).  PR 5f.">&#9940; Disable wsRFC for this host</div>
+      <!-- PR 5g — wsRFC is OPT-IN; this toggle flips wsrfc_opt_in.
+           Classic CPIC is the default transport for authed RFC calls;
+           operators flip this on per-node to route via wsRFC when the
+           scanner found an endpoint. -->
+      <div class="ctx-item" data-action="enable_wsrfc" title="Toggle per-node wsRFC opt-in.  PR 5g: wsRFC is opt-in by default — classic CPIC runs every authed RFC call unless the operator flips this ON (or pins a wsrfc_override URL).  Enable when you want the dispatcher to route wsRFC on this node (requires a scanner-confirmed endpoint).">&#128225; Enable wsRFC for this host</div>
+      <div class="ctx-item" data-action="disable_wsrfc" title="Hard-off override — pins this node on classic CPIC permanently even if ``wsrfc_opt_in`` is True OR a ``wsrfc_override`` URL is pinned.  Belt-and-braces guard over the PR 5g default (which is already opt-in / off).  Use when an operator opted in or pinned an override and you want to force-off without clearing those fields.">&#9940; Disable wsRFC for this host</div>
     </div>
   </div>
   <div class="ctx-sep"></div>
@@ -7647,6 +7652,7 @@ function showCtxMenu(e, sid) {
     'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
     'set_wsrfc_override':    true,                    // operator config — always offer
     'trust_wsrfc_cert':      true,                    // operator config — always offer (PR 5f)
+    'enable_wsrfc':          true,                    // operator config — always offer (PR 5g)
     'disable_wsrfc':         true,                    // operator config — always offer (PR 5f)
     'check_cve_58240':       isAbapStack,             // MS ASCS_GW rogue reg. (ABAP/dual-stack MS)
     'exploit_cve_58240_register':   hasCve58240Check,      // need check to have flagged opcodes present
@@ -8265,6 +8271,7 @@ function showCtxMenu(e, sid) {
     'check_wsrfc':       isSaprouter,
     'set_wsrfc_override': isSaprouter,
     'trust_wsrfc_cert':  isSaprouter,    // PR 5f — SAProuters carry no ICM
+    'enable_wsrfc':      isSaprouter,    // PR 5g — SAProuters carry no ICM
     'disable_wsrfc':     isSaprouter,    // PR 5f — SAProuters carry no ICM
     // Items that don't apply to a standalone Web Dispatcher (no
     // message server, no JCo destinations, no SecStore): hide them
@@ -11387,10 +11394,25 @@ async function ctxAction(action) {
         next ? 'info' : 'warn');
       startPolling();
       break; }
+    case 'enable_wsrfc': {
+      // PR 5g — toggle the per-node wsRFC OPT-IN.  Default is OFF;
+      // classic CPIC runs every authed RFC call unless the operator
+      // opts in here (or pins a wsrfc_override URL).  Hard-off
+      // (wsrfc_disabled=True) still wins over this.
+      const ne = (mapState.nodes || {})[sid] || {};
+      const next = !(ne.wsrfc_opt_in === true);
+      await api('POST', `node/${sid}/set_wsrfc_override`,
+                { wsrfc_opt_in: next });
+      showToast(next
+        ? '&#128225; wsRFC ENABLED for ' + escHtml(sid) + ' — dispatcher will route wsRFC (if endpoint available)'
+        : '&#9940; wsRFC opt-in OFF for ' + escHtml(sid) + ' — default classic CPIC',
+        'info');
+      startPolling();
+      break; }
     case 'disable_wsrfc': {
-      // PR 5f — toggle ``wsrfc_disabled`` for one node.  When true, the
-      // dispatcher pins this node on classic CPIC permanently even if
-      // the scanner left a confirmed wsRFC endpoint.
+      // PR 5f — toggle ``wsrfc_disabled`` for one node.  Hard-off that
+      // wins over wsrfc_opt_in AND wsrfc_override.  Belt-and-braces
+      // over the PR 5g default (which is already opt-in / off).
       const nd = (mapState.nodes || {})[sid] || {};
       const next = !(nd.wsrfc_disabled === true);
       await api('POST', `node/${sid}/set_wsrfc_override`,
@@ -11399,8 +11421,8 @@ async function ctxAction(action) {
       // are 'info' — neither is security-sensitive (classic CPIC is the
       // pre-PR-1 default; the opt-out is operator preference).
       showToast(next
-        ? '&#9940; wsRFC DISABLED for ' + escHtml(sid) + ' — routing on classic CPIC'
-        : '&#128225; wsRFC re-enabled for ' + escHtml(sid) + ' — dispatcher may route wsRFC',
+        ? '&#9940; wsRFC DISABLED (hard-off) for ' + escHtml(sid) + ' — routing on classic CPIC'
+        : '&#128225; wsRFC hard-off cleared for ' + escHtml(sid) + ' — dispatcher may route wsRFC if opted in',
         'info');
       startPolling();
       break; }
@@ -12948,12 +12970,26 @@ function showDetails(sid, opts) {
       // flag + the last-attempt dial error so the operator doesn't have
       // to grep the server log to understand why an authed wsRFC call
       // failed (self-signed cert vs. operator-disabled vs. network).
+      // PR 5g — also surface the opt-in posture (default is opt-in OFF).
       const tlsVerifyRow = (n.wsrfc_tls_verify === false)
         ? '<div class="detail-row"><span class="detail-key" title="wsrfc_tls_verify is OFF — SAPMAP accepts any TLS cert on the wsRFC dial (including self-signed). ⚠ A MITM with a bogus cert harvests credentials. Only safe for lab targets.">TLS verify</span><span class="detail-val" style="color:#f0883e">&#9888; disabled (insecure)</span></div>'
         : '';
-      const disabledRow = (n.wsrfc_disabled === true)
-        ? '<div class="detail-row"><span class="detail-key" title="wsrfc_disabled is ON — the dispatcher skips wsRFC on this node and routes every authed RFC call through classic CPIC (33NN). The scanner verdict is kept for reporting but not used for dials.">wsRFC routing</span><span class="detail-val" style="color:#f0883e">&#9940; disabled (pinned on classic CPIC)</span></div>'
-        : '';
+      // PR 5g — Dispatch-routing row: one of three mutually exclusive
+      // values depending on opt-in posture + disabled flag.  Hard-off wins.
+      let dispatchRow = '';
+      const _optedIn = (n.wsrfc_opt_in === true) ||
+                        !!(n.wsrfc_override && String(n.wsrfc_override).trim());
+      if (n.wsrfc_disabled === true) {
+        dispatchRow =
+          '<div class="detail-row"><span class="detail-key" title="wsrfc_disabled is ON (PR 5f hard-off) — the dispatcher skips wsRFC on this node and routes every authed RFC call through classic CPIC (33NN). Wins over wsrfc_opt_in AND wsrfc_override.">Dispatch routing</span><span class="detail-val" style="color:#f0883e">&#9940; pinned on classic CPIC (hard-off)</span></div>';
+      } else if (_optedIn) {
+        dispatchRow =
+          '<div class="detail-row"><span class="detail-key" title="wsrfc_opt_in=True or wsrfc_override is set — authed RFC calls will route via wsRFC when the scanner confirmed an endpoint.">Dispatch routing</span><span class="detail-val" style="color:#3fb950">&#128225; wsRFC (operator opted in)</span></div>';
+      } else {
+        // PR 5g default — no opt-in, no override → classic CPIC.
+        dispatchRow =
+          '<div class="detail-row"><span class="detail-key" title="PR 5g — wsRFC is opt-in. Classic CPIC handles every authed RFC call unless the operator right-clicks → \'Enable wsRFC for this host\' (or pins a wsrfc_override URL).">Dispatch routing</span><span class="detail-val" style="color:#8b949e">classic CPIC (default — opt-in required for wsRFC)</span></div>';
+      }
       const lastErrorRow = (n.wsrfc_last_dial_error && String(n.wsrfc_last_dial_error).trim())
         ? '<div class="detail-row"><span class="detail-key" title="Last authenticated wsRFC dial error. Right-click &rarr; Trust wsRFC cert for this host (lab self-signed), OR Disable wsRFC for this host (pin on classic CPIC).">Last dial error</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:#f85149">' + escHtml(String(n.wsrfc_last_dial_error)) + '</span></div>'
         : '';
@@ -12973,7 +13009,7 @@ function showDetails(sid, opts) {
       return '<div class="detail-section">' +
         '<h4 style="color:' + color + '">' + title + '</h4>' +
         '<div class="detail-row"><span class="detail-key" title="WebSocket RFC posture classifier verdict (SAPMAP issue #305). See the WebSocket-RFC wiki page for operator action per verdict.">WSRFC posture</span><span class="detail-val" style="color:' + color + '">' + escHtml(posture_label) + '</span></div>' +
-        urlRow + tlsRow + overrideRow + tlsVerifyRow + disabledRow + lastErrorRow + candRow +
+        urlRow + tlsRow + overrideRow + dispatchRow + tlsVerifyRow + lastErrorRow + candRow +
         '<div style="margin-top:6px"><button class="btn" style="font-size:11px;padding:3px 10px" ' +
         'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_wsrfc\');showToast(\'WSRFC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe WSRFC</button>' +
         ' <button class="btn" style="font-size:11px;padding:3px 10px" ' +
@@ -16608,18 +16644,22 @@ function showCredModal(sid) {
   }
   document.getElementById('cred-system-info').innerHTML = infoHtml;
 
-  // PR 5f — wsRFC pre-flight banner.  Three distinct banner states so
-  // the operator can tell at a glance what the Test / Save path will
-  // actually do (review finding #6 fix — pre-fix the banner collapsed
-  // "no wsRFC" and "wsRFC-but-disabled" into the same visual void).
-  //   (A) wsRFC available + not disabled → "wsRFC will handle this"
-  //   (B) wsRFC available + DISABLED     → "wsRFC detected but opted out"
-  //   (C) no wsRFC at all                → no banner
+  // PR 5f + PR 5g — wsRFC pre-flight banner.  FOUR distinct banner states
+  // so the operator can tell at a glance what the Test / Save path will
+  // actually do:
+  //   (A) wsRFC endpoint + opt-in ON + not disabled → "wsRFC will handle"
+  //   (B) wsRFC endpoint + DISABLED (hard-off)      → "detected but DISABLED"
+  //   (C) wsRFC endpoint + opt-in OFF + not disabled → "detected but INACTIVE (opt-in required)"  ← PR 5g default
+  //   (D) no wsRFC endpoint at all                  → no banner
   const banner = document.getElementById('cred-wsrfc-banner');
   if (banner) {
     const hasWsrfcEndpoint = !!n.wsrfc_available;
-    const willUseWsrfc = hasWsrfcEndpoint && !n.wsrfc_disabled;
+    const hasOverride = !!(n.wsrfc_override && String(n.wsrfc_override).trim());
+    // PR 5g — opt-in counts as the override too (pinning an endpoint IS opt-in).
+    const operatorOptedIn = (n.wsrfc_opt_in === true) || hasOverride;
+    const willUseWsrfc = hasWsrfcEndpoint && !n.wsrfc_disabled && operatorOptedIn;
     const wsrfcDisabled = hasWsrfcEndpoint && !!n.wsrfc_disabled;
+    const wsrfcOptInOff = hasWsrfcEndpoint && !n.wsrfc_disabled && !operatorOptedIn;
     if (willUseWsrfc) {
       const warnTls = (n.wsrfc_tls_verify !== false);
       const lastErr = (n.wsrfc_last_dial_error || '').trim();
@@ -16641,9 +16681,22 @@ function showCredModal(sid) {
         '&#9940; <strong>wsRFC detected but DISABLED</strong> for this host '
         + '(endpoint ' + escHtml((n.wsrfc_info && n.wsrfc_info.endpoint_url) || '/sap/bc/rfc') + ').<br>'
         + 'Classic CPIC on the 33NN gateway will handle this logon.<br>'
-        + 'To re-enable wsRFC: right-click the node &rarr; '
+        + 'To clear the hard-off: right-click the node &rarr; '
         + '<strong>Disable wsRFC for this host</strong> (toggles off).';
       banner.style.borderLeftColor = '#f0883e';
+      banner.style.display = '';
+    } else if (wsrfcOptInOff) {
+      // PR 5g — the common default on a freshly-scanned node.
+      banner.innerHTML =
+        '&#128225; <strong>wsRFC detected</strong> at '
+        + escHtml((n.wsrfc_info && n.wsrfc_info.endpoint_url) || '/sap/bc/rfc')
+        + ' &mdash; <strong>INACTIVE (opt-in required)</strong>.<br>'
+        + 'Classic CPIC on the 33NN gateway will handle this logon — '
+        + 'this is the PR 5g default, since wsRFC auto-promotion broke '
+        + 'the SAPMAP user-create flow on modern S/4 (CODVN=H enforcement).<br>'
+        + 'To activate wsRFC for this host: right-click the node &rarr; '
+        + '<strong>Enable wsRFC for this host</strong>.';
+      banner.style.borderLeftColor = '#8b949e';
       banner.style.display = '';
     } else {
       banner.style.display = 'none';

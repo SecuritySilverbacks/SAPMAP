@@ -324,6 +324,9 @@ def _mk_wsrfc_node(sid: str = "S4H") -> SAPNode:
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000,
                     "path": "/sap/bc/rfc", "scheme": "wss"}
+    # PR 5g — wsRFC is opt-in; this helper exists to exercise wsRFC-branch
+    # behaviour, so enable it.
+    n.wsrfc_opt_in = True
     return n
 
 

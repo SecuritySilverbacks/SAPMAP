@@ -376,6 +376,36 @@ def _wsrfc_params_for(node) -> dict:
     info = getattr(node, "wsrfc_info", None) or {}
     available = bool(getattr(node, "wsrfc_available", False))
     tls_verify = bool(getattr(node, "wsrfc_tls_verify", True))
+    opt_in = bool(getattr(node, "wsrfc_opt_in", False))
+
+    # PR 5f — honour the per-node opt-out BEFORE any URL/path parsing so
+    # the dispatcher sees ``{}`` and routes to LEGACY (classic CPIC) even
+    # when the operator opted in / pinned an override.  Hard-off wins
+    # over opt-in — operators pin this via GUI ctx-menu / scripting /
+    # REST / MCP when they want a wsRFC-capable host kept on CPIC
+    # permanently without clearing the override or opt-in record.
+    if bool(getattr(node, "wsrfc_disabled", False)):
+        return {}
+
+    # PR 5g — wsRFC is OPT-IN.  Classic CPIC is the default transport
+    # for every authenticated RFC call.  Operators enable wsRFC per node
+    # via ``wsrfc_opt_in=True`` (ctx-menu "Enable wsRFC for this host")
+    # or by pinning an operator-chosen endpoint (``wsrfc_override`` set
+    # — pinning an endpoint IS an opt-in).  Motivation:
+    #   * wsRFC auto-promotion on modern S/4 (NW kernel 793+) broke the
+    #     SAPMAP-created-user verification flow — wsRFC appears to
+    #     enforce CODVN=H iSSHA-256 while classic CPIC accepts the
+    #     CODVN=G hashes SAPMAP writes via GW SAPXPG (lab-verified on
+    #     S4H kernel 758: same creds, CPIC OK, wsRFC "Name or password
+    #     incorrect").
+    #   * Self-signed lab certs were a dead-end for first-attempt UX
+    #     until PR 5f's remedy-rich error (still one click for the
+    #     operator — but default CPIC "just works" out of the box).
+    # Scanner still probes + records ``wsrfc_info`` so the detection
+    # record is visible on the detail panel and engagement report; this
+    # gate only decides whether to USE the endpoint on the wire.
+    if not override and not opt_in:
+        return {}
 
     # PR 5f — honour the per-node opt-out BEFORE any URL/path parsing so
     # the dispatcher sees ``{}`` and routes to LEGACY (classic CPIC) even
@@ -643,16 +673,33 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
     if not wsrfc_params:
         if prefer == "wsrfc":
             disabled = bool(getattr(node, "wsrfc_disabled", False))
+            opt_in = bool(getattr(node, "wsrfc_opt_in", False))
+            override = (getattr(node, "wsrfc_override", "") or "").strip()
+            available = bool(getattr(node, "wsrfc_available", False))
+            # PR 5g — if the scanner found wsRFC but the operator hasn't
+            # opted in and has no override, that's the most common path
+            # to this error (default is now classic CPIC).  Name the
+            # opt-in flag so the operator knows exactly which knob to
+            # flip.
+            if available and not opt_in and not override and not disabled:
+                hint = (
+                    " — PR 5g: wsRFC is opt-in; the scanner found an "
+                    "endpoint but no operator has enabled it on this "
+                    "node.  Set wsrfc_opt_in=True (GUI ctx-menu "
+                    "'Enable wsRFC for this host'), or pin a wsrfc_override "
+                    "URL, or drop prefer='wsrfc' to let the dispatcher "
+                    "use classic CPIC")
+            elif disabled:
+                hint = (
+                    " — operator opted out via wsrfc_disabled=True; "
+                    "either clear wsrfc_disabled or drop prefer='wsrfc'")
+            else:
+                hint = ""
             return (WSRFC_ROUTE_ERROR,
                     "prefer='wsrfc' requested but node has no wsRFC "
                     "endpoint (wsrfc_available={!r}, wsrfc_override={!r}, "
-                    "wsrfc_disabled={!r})"
-                    .format(getattr(node, "wsrfc_available", False),
-                            getattr(node, "wsrfc_override", ""),
-                            disabled) + (
-                        " — operator opted out via wsrfc_disabled=True; "
-                        "either clear wsrfc_disabled or drop prefer='wsrfc'"
-                        if disabled else ""))
+                    "wsrfc_opt_in={!r}, wsrfc_disabled={!r})"
+                    .format(available, override, opt_in, disabled) + hint)
         return (WSRFC_ROUTE_LEGACY, {})
 
     if prefer == "snc":
@@ -916,20 +963,28 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
     elif route == "error":
         raise RuntimeError(f"{node.sid}: {payload}")
     else:
-        # "legacy" — no wsRFC configured (or operator opted out).  PR 5f
-        # review finding #7 fix: when ``wsrfc_disabled=True`` is the reason
-        # we landed here (scanner still names an endpoint — the opt-out
-        # just gated it out), print one proof-of-effect line so operators
-        # know the switch actually took.  The silent legacy branch pre-5f
-        # was indistinguishable from "wsRFC never detected".  Also clear
-        # any stale ``wsrfc_last_dial_error`` the operator just worked
-        # around — redundant with the REST-handler clear, kept here so
-        # a scripting / MCP toggle also unsticks the red row.
-        if bool(getattr(node, "wsrfc_disabled", False)) and \
-                bool(getattr(node, "wsrfc_available", False)):
-            print(f"[*] {node.sid}: wsRFC endpoint detected but "
-                  f"operator-disabled — routing via classic CPIC "
-                  f"(wsrfc_disabled=True)")
+        # "legacy" — no wsRFC configured (or operator hasn't opted in).
+        # PR 5f review finding #7 + PR 5g: when a scanner verdict exists
+        # but the dispatcher still landed here, print one proof-of-effect
+        # line explaining WHICH gate is closed so operators can tell:
+        #   * wsrfc_disabled=True → operator forced off (PR 5f)
+        #   * wsrfc_opt_in=False  → default opt-in posture (PR 5g)
+        # Both silent-legacy branches were pre-5f/5g indistinguishable
+        # from "wsRFC never detected".  Also clear any stale
+        # ``wsrfc_last_dial_error`` the operator just worked around —
+        # redundant with the REST-handler clear, kept here so a scripting
+        # / MCP toggle also unsticks the red row.
+        if bool(getattr(node, "wsrfc_available", False)):
+            if bool(getattr(node, "wsrfc_disabled", False)):
+                print(f"[*] {node.sid}: wsRFC endpoint detected but "
+                      f"operator-disabled — routing via classic CPIC "
+                      f"(wsrfc_disabled=True)")
+            elif not bool(getattr(node, "wsrfc_opt_in", False)) and \
+                    not (getattr(node, "wsrfc_override", "") or "").strip():
+                print(f"[*] {node.sid}: wsRFC endpoint detected but "
+                      f"INACTIVE (opt-in required; PR 5g) — routing via "
+                      f"classic CPIC.  Right-click &rarr; 'Enable wsRFC for "
+                      f"this host' to activate, or pin a wsrfc_override URL")
             try:
                 if getattr(node, "wsrfc_last_dial_error", ""):
                     node.wsrfc_last_dial_error = ""
