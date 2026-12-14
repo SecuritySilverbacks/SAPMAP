@@ -366,10 +366,14 @@ def _map_step(step: dict) -> tuple:
     if action == "set_wsrfc_override":
         # Operator-pinned per-node wsRFC endpoint override.  Accepts a
         # bare path ('/other/rfc') or a full URL ('wss://proxy:443/alt').
-        # An empty value or '-' clears.
-        return ("POST", f"/api/node/{target}/set_wsrfc_override", {
-            "wsrfc_override": step.get("wsrfc_override", ""),
-        }, True)
+        # An empty value or '-' clears.  Optionally ``wsrfc_tls_verify``
+        # (bool) toggles TLS cert validation on authenticated wsRFC
+        # dials — only set to False for lab targets with self-signed
+        # certs (SAPMAP fails closed on TLS by default per issue #238).
+        body = {"wsrfc_override": step.get("wsrfc_override", "")}
+        if "wsrfc_tls_verify" in step and step["wsrfc_tls_verify"] is not None:
+            body["wsrfc_tls_verify"] = step["wsrfc_tls_verify"]
+        return ("POST", f"/api/node/{target}/set_wsrfc_override", body, True)
 
     if action == "java_secstore":
         return ("POST", f"/api/node/{target}/java_secstore", {}, True)

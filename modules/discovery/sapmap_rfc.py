@@ -294,6 +294,129 @@ def _snc_params_for_looted(cred: dict, name: str) -> dict:
     return params
 
 
+def _parse_wsrfc_endpoint(endpoint: str, *,
+                           tls_verify: bool = True,
+                           default_host: str = "",
+                           default_port: int = 443) -> dict:
+    """Raw-arg parser for a wsRFC endpoint string (issue #305).
+
+    Mirrors the override-parsing branch inside ``_wsrfc_params_for`` but
+    takes the endpoint as an explicit argument, so callers without a
+    SAPNode (``rfc_check_credentials`` / ``rfc_system_info_over_wsrfc``)
+    can share the same parse rules.
+
+    * Full URL ``ws[s]://host:port/path`` → host/port/path verbatim.
+    * Bare path → path only; host defaults to ``default_host``, port to
+      ``default_port`` (callers typically pass the ``host``/``port`` they
+      have on hand).
+    * Empty / blank → ``{}`` (no wsRFC transport for this call).
+    """
+    endpoint = (endpoint or "").strip()
+    if not endpoint:
+        return {}
+    host = port = path = ""
+    if "://" in endpoint:
+        try:
+            from urllib.parse import urlparse
+            u = urlparse(endpoint)
+            if u.hostname:
+                host = u.hostname
+                port = u.port or (443 if u.scheme in ("https", "wss") else 80)
+                path = u.path or "/sap/bc/rfc"
+        except Exception as e:
+            logger.debug(f"wsrfc endpoint parse failed ({endpoint!r}): {e}")
+            return {}
+    else:
+        path = endpoint if endpoint.startswith("/") else "/" + endpoint
+        host = default_host
+        port = default_port
+    if not (host and port and path):
+        return {}
+    return {
+        "wshost": host,
+        "wsport": int(port),
+        "ws_path": path,
+        "ws_tls_verify": bool(tls_verify),
+    }
+
+
+def _wsrfc_params_for(node) -> dict:
+    """Return the WebSocket-RFC connection params to merge into an RFC
+    logon, or ``{}`` when wsRFC isn't configured / available (issue #305).
+
+    Single source of truth for the wsRFC gating rule.  Shared by
+    ``_get_connection`` (reads the node's fields directly) and
+    ``rfc_check_credentials`` / ``rfc_system_info_over_wsrfc`` (which
+    pass the override + info dict explicitly, since they have no
+    SAPNode in scope).
+
+    Resolution order:
+
+    1. **Operator override** (``node.wsrfc_override``), when set:
+       * a full URL ``ws[s]://host:port/path`` → host/port/path taken
+         from the URL verbatim
+       * a bare path ``/other/rfc`` → path from the override,
+         host/port from the scanner verdict in ``wsrfc_info`` if
+         present, else ``node.ip``/443
+    2. **Scanner verdict** (``node.wsrfc_available`` + ``wsrfc_info``):
+       host, port and path all come from the confirmed probe hit.
+    3. **Otherwise** → ``{}``, meaning the caller keeps the classic
+       CPIC gateway (or SNC, or SAProuter) path.
+
+    The returned dict has exactly the keys ``saprfclib`` expects:
+    ``wshost``, ``wsport``, ``ws_path``, ``ws_tls_verify``.  ``ashost``
+    and ``sysnr`` MUST still be passed by the caller even in wsRFC
+    mode — saprfclib's ``_validate_sysnr()`` runs unconditionally;
+    passing empty strings there raises ``ValueError`` before the
+    WebSocket dial.  (Lab-verified gotcha, memory [[wsrfc_305_detection]].)
+    """
+    override = (getattr(node, "wsrfc_override", "") or "").strip()
+    info = getattr(node, "wsrfc_info", None) or {}
+    available = bool(getattr(node, "wsrfc_available", False))
+    tls_verify = bool(getattr(node, "wsrfc_tls_verify", True))
+
+    host = port = path = ""
+    if override:
+        if "://" in override:
+            # Full URL override — host, port and path all come from it.
+            try:
+                from urllib.parse import urlparse
+                u = urlparse(override)
+                if u.hostname:
+                    host = u.hostname
+                    port = u.port or (443 if u.scheme in ("https", "wss") else 80)
+                    path = u.path or "/sap/bc/rfc"
+            except Exception as e:
+                logger.debug(
+                    f"wsrfc override parse failed ({override!r}): {e}; "
+                    "falling back to scanner verdict / defaults")
+        else:
+            # Bare path override — fill host/port from scanner verdict.
+            path = override if override.startswith("/") else "/" + override
+            host = (info.get("host") or
+                    getattr(node, "ip", "") or
+                    getattr(node, "hostname", ""))
+            port = int(info.get("port") or 443)
+    elif available and info.get("host") and info.get("port"):
+        # Scanner found a reachable endpoint; use it verbatim.  The
+        # endpoint_url field is just the formatted summary — ``host +
+        # port + path`` alone is enough to dial, and keeping the gate
+        # loose avoids breaking a .sapmap saved before endpoint_url
+        # was added (or a hand-authored script fixture).
+        host = info.get("host", "") or getattr(node, "ip", "")
+        port = int(info.get("port") or 0)
+        path = info.get("path") or "/sap/bc/rfc"
+
+    if not (host and port and path):
+        return {}
+    return {
+        "wshost": host,
+        "wsport": int(port),
+        "ws_path": path,
+        "ws_tls_verify": tls_verify,
+    }
+
+
 def _snc_params_for(snc_partnername: str) -> dict:
     """Return the SNC connection params to merge into an RFC logon, or {}.
 
@@ -385,6 +508,31 @@ def _get_rfc_backend():
         raise ImportError(
             "No RFC backend available. Install the SAP NW RFC SDK "
             "or install saprfclib (Python 3.12+)."
+        )
+
+
+def _get_pure_rfc_backend():
+    """Return saprfclib's RFCConnection directly, bypassing the SDK/pure
+    auto-selection (issue #305).
+
+    wsRFC lives in saprfclib ≥ 0.2.0 (``wshost``/``wsport``/``ws_path``);
+    the NW RFC SDK accepts the equivalent ``WSHOST``/``WSPORT`` only on
+    7.53 and later, and surfaces failures as ``RFC_INVALID_PARAMETER``
+    with no actionable error on older SDKs.  Rather than probe
+    ``RfcGetVersion`` and pick per-call, the transport seam prefers the
+    pure backend unconditionally when wsRFC is requested — ``saprfclib``
+    is already a hard dependency on Python 3.12+ (see ``requirements.txt``).
+
+    A ``--pure-rfc`` flag or ``--sdk`` path is unaffected for classic
+    (CPIC) RFC — only wsRFC-tagged connections route through here.
+    """
+    try:
+        from sap_rfc_pure import RFCConnection
+        return RFCConnection
+    except ImportError:
+        raise ImportError(
+            "saprfclib >= 0.2.0 is required for WebSocket RFC connections. "
+            "Install it with: pip3 install 'saprfclib>=0.2.0' (Python 3.12+ only)."
         )
 
 
@@ -504,6 +652,39 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
             missing.append("node.snc_partnername")
         #print(f"[*] {node.sid}: SNC params NOT added to connection "
         #      f"(missing: {', '.join(missing)})")
+
+    # WebSocket RFC (issue #305): when the operator pinned an endpoint via
+    # ``node.wsrfc_override`` OR the scanner confirmed one on
+    # ``node.wsrfc_info``, route the connection over WSS/WS instead of the
+    # classic 33NN gateway.  Mutually exclusive with SNC (CPIC-layer crypto)
+    # and SAProuter (different proxy model): warn-and-skip rather than
+    # silently drop params.  ``saprfclib`` has native wsRFC since 0.2.0;
+    # NW RFC SDK < 7.53 lacks it, so this branch forces the pure backend.
+    wsrfc_params = _wsrfc_params_for(node)
+    if wsrfc_params:
+        # SNC + wsRFC: saprfclib says "wshost takes precedence".  Warn
+        # so the SNC posture classifier isn't silently misled.
+        _snc_keys = [k for k in list(params) if k.startswith("snc_")]
+        if _snc_keys:
+            print(f"[!] {node.sid}: SNC params configured but WSRFC "
+                  f"endpoint takes precedence (SNC is a CPIC-layer "
+                  f"protocol; wsRFC replaces the CPIC transport) — "
+                  f"SNC path NOT used for this call")
+            for k in _snc_keys:
+                params.pop(k, None)
+        # SAProuter + wsRFC: NI_ROUTE vs HTTP CONNECT (ws_proxy_*).
+        if params.get("saprouter"):
+            print(f"[!] {node.sid}: SAProuter configured but WSRFC "
+                  f"endpoint uses HTTP CONNECT proxying — SAProuter "
+                  f"path NOT used for this call")
+            params.pop("saprouter", None)
+        params.update(wsrfc_params)
+        print(f"[*] {node.sid}: WSRFC transport active "
+              f"(endpoint=wss://{wsrfc_params['wshost']}:"
+              f"{wsrfc_params['wsport']}{wsrfc_params['ws_path']}, "
+              f"ws_tls_verify={wsrfc_params.get('ws_tls_verify', True)})")
+        # Force the pure backend — see _get_pure_rfc_backend docstring.
+        RFCConnection = _get_pure_rfc_backend()
 
     return RFCConnection(sdk_path=_sdk_path, **params)
 
@@ -682,18 +863,20 @@ def _extract_rfcsi_fields(call_result) -> dict:
     }
 
 
-def _scrub_secrets(msg: str, *, password: str = "", pin: str = "") -> str:
+def _scrub_secrets(msg: str, *, password: str = "", pin: str = "",
+                    ws_proxy_pass: str = "") -> str:
     """Replace known secrets with ``***`` in an error message before it
-    leaves the SNC-aware probe (issue #167).  Called on every path that
-    attaches an exception message to the returned dict — PSE PINs and
-    app-layer passwords must never reach stdout or the state file.
+    leaves an authenticated probe (issues #167, #305).  Called on every
+    path that attaches an exception message to the returned dict —
+    PSE PINs, app-layer passwords, and WSS forward-proxy credentials
+    must never reach stdout or the state file.
 
     Trivially-short secrets (<3 chars) are left alone because
     substring-masking them would blanket-mask unrelated 1-2 character
     runs in the error text.
     """
     out = msg or ""
-    for secret in (password, pin):
+    for secret in (password, pin, ws_proxy_pass):
         if secret and len(secret) >= 3:
             out = out.replace(secret, "***")
     return out
@@ -897,6 +1080,127 @@ def rfc_system_info_over_snc(host: str, sysnr, snc_partnername: str,
     return out
 
 
+def rfc_system_info_over_wsrfc(host: str, port: int, path: str = "/sap/bc/rfc",
+                                *, client: str = "000", user: str = "",
+                                password: str = "", tls_verify: bool = True,
+                                saprouter: str = "",
+                                timeout: int = 10) -> dict:
+    """Issue #305 — standalone wsRFC-aware RFC_SYSTEM_INFO.
+
+    Raw-arg sibling of :func:`get_rfc_system_info` for scanner / probe call
+    sites that do not hold a SAPNode.  Opens an authenticated wsRFC
+    connection on the ICM HTTP/HTTPS port + path and returns a dict
+    shaped::
+
+        {"sid", "hostname", "ip", "os_type", "db_type",
+         "kernel", "sap_release",
+         "wsrfc": bool,       # True iff the merged params actually
+                              # carried wshost/wsport/ws_path
+         "source": "rfcsi_wsrfc_auth" | "",
+         "error": str,        # non-empty on failure; always scrubbed
+         "phase": ""          # or "connect"/"logon"/"transport"
+        }
+
+    Semantics parallel :func:`rfc_system_info_over_snc`:
+
+    * Never raises.  Every failure path returns a dict.
+    * ``source == "rfcsi_wsrfc_auth"`` iff the call really was wsRFC AND
+      the RFC call returned a SID — a regression that bypasses the
+      wsRFC branch cannot masquerade as authed.
+    * ``saprouter`` is dropped with a warning if passed (mutually
+      exclusive with wsRFC — see :func:`_wsrfc_params_for`).
+    * ``_SECUDIR_LOCK`` is NEVER acquired here — the wsRFC path uses
+      stdlib ``ssl``, no CommonCryptoLib env dance.
+    * Secret hygiene: the returned ``error`` string never contains
+      the caller's ``password``.  No ``print()`` of params anywhere.
+    """
+    out = {
+        "sid": "", "hostname": "", "ip": "", "os_type": "", "db_type": "",
+        "kernel": "", "sap_release": "",
+        "wsrfc": False, "source": "", "error": "", "phase": "",
+    }
+
+    # Caller-side gates (stable error sentinels start with ``wsrfc_``).
+    if not host or not port or not path:
+        out["error"] = "wsrfc_missing_endpoint"
+        return out
+
+    # wsRFC always uses saprfclib's pure path.
+    try:
+        RFCConnection = _get_pure_rfc_backend()
+    except Exception as e:
+        out["error"] = _scrub_secrets(
+            f"wsrfc_backend_unavailable: {e}", password=password)
+        return out
+
+    # saprfclib requires a valid two-digit sysnr even for wsRFC — pass
+    # "00" as the canonical default (the real routing is the ws_path).
+    # Lab-verified gotcha (memory wsrfc_305_detection).
+    params = {
+        "ashost": host,
+        "sysnr": "00",
+        "client": client,
+        "user": user or "",
+        "passwd": password or "",
+        "lang": "EN",
+        "wshost": host,
+        "wsport": int(port),
+        "ws_path": path,
+        "ws_tls_verify": bool(tls_verify),
+    }
+    if saprouter:
+        # Warn + drop rather than silently use (saprouter + wsRFC are
+        # mutually exclusive — different proxy models).
+        out.setdefault("warnings", []).append(
+            "saprouter_dropped — mutually exclusive with wsRFC")
+
+    carries_wsrfc = bool(params.get("wshost"))
+    try:
+        with RFCConnection(sdk_path=_sdk_path, **params) as conn:
+            call_result = conn.call("RFC_SYSTEM_INFO")
+    except Exception as e:
+        out["phase"] = _classify_wsrfc_error_phase(e)
+        out["error"] = _scrub_secrets(f"{type(e).__name__}: {e}",
+                                       password=password)
+        return out
+
+    exp = _extract_rfcsi_fields(call_result)
+    out["sid"]         = exp.get("sid", "") or ""
+    out["hostname"]    = exp.get("hostname", "") or ""
+    out["ip"]          = exp.get("ip", "") or ""
+    out["os_type"]     = exp.get("os_type", "") or ""
+    out["db_type"]     = exp.get("db_type", "") or ""
+    out["kernel"]      = exp.get("kernel", "") or ""
+    out["sap_release"] = exp.get("sap_release", "") or ""
+    out["wsrfc"]       = carries_wsrfc
+    if carries_wsrfc and exp.get("sid"):
+        out["source"] = "rfcsi_wsrfc_auth"
+    elif not carries_wsrfc:
+        out["error"] = "wsrfc_params_missing"
+    return out
+
+
+def _classify_wsrfc_error_phase(exc) -> str:
+    """Map a saprfclib exception to a probe-phase label for the wsRFC
+    classifier (issue #305).  Returns one of ``"connect"`` (TCP / TLS /
+    WS Upgrade failure), ``"logon"`` (ABAP auth rejected the credential),
+    ``"transport"`` (post-logon call failed), or ``""`` (unclassified).
+    """
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if "ssl" in msg or "tls" in msg or "handshake" in msg or "upgrade" in msg:
+        return "connect"
+    if "sslerror" in name or "connection" in name:
+        return "connect"
+    if "logonerror" in name or "logon" in name:
+        return "logon"
+    if "name or password" in msg or "repeat logon" in msg:
+        return "logon"
+    if "no_authority" in msg or "authorization" in msg:
+        return "transport"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # RFC credential check (issue #106 — password-spray RFC fallback)
 # ---------------------------------------------------------------------------
@@ -1014,6 +1318,8 @@ def _classify_rfc_logon_exception(exc) -> tuple:
 def rfc_check_credentials(host: str, sysnr: str, client: str,
                           user: str, password: str, *,
                           saprouter: str = "", snc_partnername: str = "",
+                          wsrfc_endpoint: str = "",
+                          wsrfc_tls_verify: bool = True,
                           timeout=None) -> tuple:
     """Validate a single credential via an RFC logon and return a
     structured ``(code, detail)`` in the RFC_CHECK_* vocabulary.
@@ -1038,6 +1344,13 @@ def rfc_check_credentials(host: str, sysnr: str, client: str,
     configured via ``set_snc_config()`` — SNC is negotiated for this
     logon via the shared ``_snc_params_for()`` gate, so an SNC-only
     target can be validated.  Empty (the default) leaves the logon plain.
+
+    ``wsrfc_endpoint`` (issue #305): a full ``ws[s]://host:port/path``
+    URL or a bare path (``/sap/bc/rfc``).  When set, the connection
+    routes over WebSocket RFC instead of CPIC-gateway; saprouter and
+    SNC params are dropped with a one-line warning.  ``wsrfc_tls_verify``
+    (default ``True``) controls TLS cert validation on the WS dial —
+    only disable for a lab with self-signed certs.
 
     Opening the connection performs the RFC logon (both backends call
     the SDK's open in ``__enter__``), so a clean ``__enter__`` means
@@ -1076,6 +1389,21 @@ def rfc_check_credentials(host: str, sysnr: str, client: str,
     if _snc.get("snc_lib") and _snc_config.get("secudir"):
         import os as _os
         _os.environ["SECUDIR"] = _snc_config["secudir"]
+
+    # WebSocket RFC (issue #305): mirror the _get_connection branch — parse
+    # the override, drop mutually-exclusive params, force the pure backend.
+    # Default host for bare-path endpoints = this call's host, default port
+    # = 443 (ICM HTTPS); operators who need another ICM port pass a full URL.
+    wsrfc_params = _parse_wsrfc_endpoint(wsrfc_endpoint,
+                                          tls_verify=wsrfc_tls_verify,
+                                          default_host=host, default_port=443)
+    if wsrfc_params:
+        for k in list(params):
+            if k.startswith("snc_"):
+                params.pop(k, None)
+        params.pop("saprouter", None)
+        params.update(wsrfc_params)
+        RFCConnection = _get_pure_rfc_backend()
 
     try:
         with RFCConnection(sdk_path=_sdk_path, **params) as conn:

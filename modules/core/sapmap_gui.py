@@ -10732,12 +10732,18 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
     @app.route("/api/node/<sid>/set_wsrfc_override", method="POST")
     def node_set_wsrfc_override(sid):
-        """Set (or clear) a per-node WebSocket-RFC endpoint override.
+        """Set (or clear) a per-node WebSocket-RFC endpoint override AND
+        optionally the TLS verify toggle (issue #305).
 
-        Accepts either a bare path like ``/other/rfc`` (used instead of the
-        default ``/sap/bc/rfc``) or a full URL like ``wss://proxy:443/alt``
-        that overrides both host:port and path.  An empty string or a bare
-        ``"-"`` clears the override and restores the default behaviour.
+        ``wsrfc_override``: either a bare path like ``/other/rfc`` (used
+        instead of the default ``/sap/bc/rfc``) or a full URL like
+        ``wss://proxy:443/alt`` that overrides both host:port and path.
+        Empty / ``"-"`` clears.
+
+        ``wsrfc_tls_verify``: optional bool.  Accepts true / false /
+        null; null (the default) leaves the current value unchanged.
+        Only toggle to ``false`` for lab targets with self-signed certs
+        — SAPMAP fails closed on TLS by default per #238.
         """
         response.content_type = "application/json"
         data = request.json or {}
@@ -10752,8 +10758,19 @@ def create_app(api: SAPMAPApi) -> Bottle:
             print(f"[*] {sid}: wsRFC override set to {raw!r}")
         else:
             print(f"[*] {sid}: wsRFC override cleared")
+        if "wsrfc_tls_verify" in data and data["wsrfc_tls_verify"] is not None:
+            v = data["wsrfc_tls_verify"]
+            if isinstance(v, str):
+                verify = v.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                verify = bool(v)
+            node.wsrfc_tls_verify = verify
+            print(f"[*] {sid}: wsRFC TLS verify set to {verify}"
+                  + ("  ⚠ INSECURE — only for lab self-signed certs"
+                     if not verify else ""))
         return json.dumps({"status": "ok",
-                            "wsrfc_override": node.wsrfc_override})
+                            "wsrfc_override": node.wsrfc_override,
+                            "wsrfc_tls_verify": node.wsrfc_tls_verify})
 
     @app.route("/api/node/<sid>/check_cve_2026_58240", method="POST")
     def node_check_cve_2026_58240(sid):

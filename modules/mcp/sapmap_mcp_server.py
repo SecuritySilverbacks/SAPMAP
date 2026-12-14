@@ -433,9 +433,10 @@ def configure_system(sid: str, system_type: str = "",
                      db_type: str = "", os_type: str = "",
                      saprouter: str = "",
                      gw_source_ip: str = "", snc_partnername: str = "",
-                     wsrfc_override: str = "") -> str:
+                     wsrfc_override: str = "",
+                     wsrfc_tls_verify: str = "") -> str:
     """Configure system metadata for a node (type, DB, OS, SAProuter,
-    GW source IP, SNC partner name, WSRFC URL override).
+    GW source IP, SNC partner name, WSRFC URL override + TLS verify).
 
     Args:
         sid: Target system SID
@@ -453,6 +454,11 @@ def configure_system(sid: str, system_type: str = "",
             "/sap/bc/rfc" on the known ICM ports, or a full URL
             ("wss://proxy.example:443/alt") that overrides host, port and
             path. Pass "-" or "" to clear.
+        wsrfc_tls_verify: Toggle TLS certificate verification on
+            authenticated wsRFC dials ("true" / "false").  Default
+            SAPMAP posture is verify=True (fail-closed per issue #238);
+            only set to "false" for lab targets with self-signed certs.
+            Pass "" to leave the current value unchanged.
     """
     results = {}
     if system_type:
@@ -481,6 +487,22 @@ def configure_system(sid: str, system_type: str = "",
         results["wsrfc_override"] = _api(
             "POST", f"/api/node/{sid}/set_wsrfc_override",
             {"wsrfc_override": "" if wsrfc_override == "-" else wsrfc_override})
+    if wsrfc_tls_verify:
+        # Coerce to bool; piggy-back on the set_wsrfc_override route so a
+        # single call can change both knobs atomically.  Pass "" for the
+        # path so the existing override is left in place when only the
+        # verify flag is being flipped (the route's "-" clear sentinel
+        # does NOT fire on an empty string).
+        v = wsrfc_tls_verify.strip().lower() in ("1", "true", "yes", "on")
+        # Fetch current override so we don't clobber it to "".
+        try:
+            state = _api("GET", "/api/state", {})
+            cur = ((state or {}).get("nodes") or {}).get(sid, {}).get("wsrfc_override", "")
+        except Exception:
+            cur = ""
+        results["wsrfc_tls_verify"] = _api(
+            "POST", f"/api/node/{sid}/set_wsrfc_override",
+            {"wsrfc_override": cur, "wsrfc_tls_verify": v})
     return json.dumps(results)
 
 
