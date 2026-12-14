@@ -10827,8 +10827,15 @@ def create_app(api: SAPMAPApi) -> Bottle:
             avail = sapmap_scanner.check_wsrfc_endpoint(node, verbose=True)
             if avail:
                 info = node.wsrfc_info or {}
+                # PR 5g — wsRFC is opt-in; name the posture in the log so
+                # operators don't assume "AVAILABLE" means "in use".
+                _opted_in = bool(getattr(node, "wsrfc_opt_in", False)) or \
+                            bool((getattr(node, "wsrfc_override", "") or "").strip())
+                _status = ("IN USE (operator opted in)" if _opted_in
+                           else "INACTIVE (opt-in required — right-click "
+                                "→ 'Enable wsRFC for this host')")
                 print(f"[+] {sid}: WSRFC AVAILABLE at {info.get('endpoint_url')} "
-                      f"(tls={info.get('tls_version') or 'none'})")
+                      f"(tls={info.get('tls_version') or 'none'}) — {_status}")
             else:
                 info = node.wsrfc_info or {}
                 print(f"[*] {sid}: wsRFC not available "
@@ -10859,10 +10866,17 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
         ``wsrfc_disabled``: optional bool (PR 5f).  When true, the
         dispatch helper pins this node on classic CPIC permanently even
-        when the scanner left a confirmed wsRFC verdict — operators use
-        this to opt out of wsRFC entirely for one node without clearing
-        the detection record (which they may still want visible in the
-        GUI / report).  Keep-if-missing semantics as above.
+        when the scanner left a confirmed wsRFC verdict — hard-off
+        semantic that overrides ``wsrfc_opt_in``.  Keep-if-missing
+        semantics as above.
+
+        ``wsrfc_opt_in``: optional bool (PR 5g).  Explicit per-node
+        OPT-IN for wsRFC.  Default False — classic CPIC runs every
+        authenticated RFC call unless the operator opts in here, or
+        pins a ``wsrfc_override`` URL (pinning an endpoint is itself
+        an opt-in).  Flip this to True when the target is a
+        wsRFC-friendly system and you want authed calls to ride
+        WSS/8000 instead of CPIC/3300.  Keep-if-missing semantics.
         """
         response.content_type = "application/json"
         data = request.json or {}
@@ -10900,6 +10914,20 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 disabled = bool(v)
             node.wsrfc_disabled = disabled
             print(f"[*] {sid}: wsRFC {'DISABLED (pinned on classic CPIC)' if disabled else 'enabled (dispatcher may route wsRFC)'}")
+        # PR 5g — ``wsrfc_opt_in`` is the per-node OPT-IN switch.  Default
+        # is False (classic CPIC handles every authed RFC call).  When
+        # True, the dispatcher routes through wsRFC provided the scanner
+        # confirmed an endpoint (or an operator override is set).
+        # ``wsrfc_disabled=True`` still wins (hard-off), so an operator
+        # who set both gets CPIC.
+        if "wsrfc_opt_in" in data and data["wsrfc_opt_in"] is not None:
+            v = data["wsrfc_opt_in"]
+            if isinstance(v, str):
+                opt_in = v.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                opt_in = bool(v)
+            node.wsrfc_opt_in = opt_in
+            print(f"[*] {sid}: wsRFC opt-in {'ON (dispatcher may route wsRFC when endpoint available)' if opt_in else 'OFF (default — classic CPIC handles every authed call)'}")
         # PR 5f review finding #5 fix — the operator just actioned a
         # wsRFC-posture remedy (set override, flipped tls_verify, or
         # disabled wsRFC entirely).  Any stale ``wsrfc_last_dial_error``
@@ -10909,7 +10937,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
         # stamp the field if it STILL fails.
         _wrote_posture = any(k in data for k in
                               ("wsrfc_override", "wsrfc_tls_verify",
-                               "wsrfc_disabled"))
+                               "wsrfc_disabled", "wsrfc_opt_in"))
         if _wrote_posture and getattr(node, "wsrfc_last_dial_error", ""):
             node.wsrfc_last_dial_error = ""
             print(f"[*] {sid}: wsRFC last-dial-error cleared (operator "
@@ -10918,6 +10946,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                             "wsrfc_override": node.wsrfc_override,
                             "wsrfc_tls_verify": node.wsrfc_tls_verify,
                             "wsrfc_disabled": node.wsrfc_disabled,
+                            "wsrfc_opt_in": node.wsrfc_opt_in,
                             "wsrfc_last_dial_error": node.wsrfc_last_dial_error})
 
     @app.route("/api/node/<sid>/check_cve_2026_58240", method="POST")

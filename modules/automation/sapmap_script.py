@@ -375,11 +375,17 @@ def _map_step(step: dict) -> tuple:
         # wsRFC endpoint.  Mirrors the GUI ctx-menu "Disable wsRFC for
         # this host" action; needed for scripted engagements where the
         # operator decides a wsRFC-capable node should stay CPIC-only.
+        # PR 5g — optional ``wsrfc_opt_in`` (bool) is the per-node
+        # OPT-IN for wsRFC.  Default False (classic CPIC is the default
+        # transport); scripted engagements set this to True when they
+        # want wsRFC on a specific node.
         body = {"wsrfc_override": step.get("wsrfc_override", "")}
         if "wsrfc_tls_verify" in step and step["wsrfc_tls_verify"] is not None:
             body["wsrfc_tls_verify"] = step["wsrfc_tls_verify"]
         if "wsrfc_disabled" in step and step["wsrfc_disabled"] is not None:
             body["wsrfc_disabled"] = step["wsrfc_disabled"]
+        if "wsrfc_opt_in" in step and step["wsrfc_opt_in"] is not None:
+            body["wsrfc_opt_in"] = step["wsrfc_opt_in"]
         return ("POST", f"/api/node/{target}/set_wsrfc_override", body, True)
 
     if action == "java_secstore":

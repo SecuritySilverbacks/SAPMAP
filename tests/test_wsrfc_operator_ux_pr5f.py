@@ -64,7 +64,8 @@ def test_params_for_full_url_override_ws_scheme_preserved():
 
 def test_params_for_scanner_verdict_scheme_from_info():
     """Scanner-verdict branch picks up ``wsrfc_info["scheme"]``."""
-    n = _mk_node(wsrfc_available=True,
+    # PR 5g — wsRFC is opt-in; this test exercises the wsRFC route.
+    n = _mk_node(wsrfc_available=True, wsrfc_opt_in=True,
                  wsrfc_info={"scheme": "ws", "host": "1.2.3.4",
                              "port": 8080, "path": "/sap/bc/rfc"})
     p = sapmap_rfc._wsrfc_params_for(n)
@@ -75,7 +76,8 @@ def test_params_for_scanner_verdict_defaults_to_wss_when_scheme_missing():
     """Legacy ``.sapmap`` without ``wsrfc_info["scheme"]`` → safe default
     ``wss`` (tls_verify default is True so this matches what the dial
     actually does)."""
-    n = _mk_node(wsrfc_available=True,
+    # PR 5g — wsRFC is opt-in; this test exercises the wsRFC route.
+    n = _mk_node(wsrfc_available=True, wsrfc_opt_in=True,
                  wsrfc_info={"host": "1.2.3.4", "port": 443,
                              "path": "/sap/bc/rfc"})
     p = sapmap_rfc._wsrfc_params_for(n)
@@ -87,7 +89,8 @@ def test_params_for_ws_scheme_is_not_a_saprfclib_kwarg():
     it as an unknown connect() kwarg.  PR 5f pops it in _get_connection
     before passing to the backend, so the key MUST be present in the
     dict (to be popped) and the caller MUST not forget to pop it."""
-    n = _mk_node(wsrfc_available=True,
+    # PR 5g — wsRFC is opt-in; this test exercises the wsRFC route.
+    n = _mk_node(wsrfc_available=True, wsrfc_opt_in=True,
                  wsrfc_info={"scheme": "wss", "host": "h", "port": 443,
                              "path": "/sap/bc/rfc"})
     p = sapmap_rfc._wsrfc_params_for(n)
@@ -174,6 +177,8 @@ def _call_get_connection_with_wsrfc(monkeypatch, exc, prefer=""):
     node.wsrfc_available = True
     node.wsrfc_info = {"scheme": "wss", "host": "192.168.2.209",
                        "port": 8000, "path": "/sap/bc/rfc"}
+    # PR 5g — wsRFC is opt-in; exercise wsRFC branch here.
+    node.wsrfc_opt_in = True
     creds = Credentials(username="SAPMAP00", password="x", client="001",
                         instance_nr="00")
 
@@ -432,8 +437,10 @@ def test_ctx_menu_toggles_emit_toast_for_visual_confirmation():
     # trust_wsrfc_cert toast
     assert "wsRFC TLS verify DISABLED for" in src
     assert "wsRFC TLS verify re-enabled for" in src
-    # disable_wsrfc toast
-    assert "wsRFC DISABLED for" in src and "classic CPIC" in src
+    # disable_wsrfc toast — PR 5g reworded to distinguish hard-off from
+    # the opt-in default, but the "classic CPIC" substring stays as the
+    # anchor for the operator-visible outcome.
+    assert "wsRFC DISABLED" in src and "classic CPIC" in src
     # severity — 'warn' when turning OFF cert verify (most dangerous)
     assert "'info' : 'warn'" in src or '"info" : "warn"' in src
 

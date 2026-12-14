@@ -87,6 +87,10 @@ def _mk_node(sid: str = "S4H",
     n.wsrfc_override = wsrfc_override
     n.saprouter = node_saprouter
     n.snc_partnername = snc_partnername
+    # PR 5g — wsRFC is now opt-in; these tests exercise the wsRFC route,
+    # so enable it here.  Tests that cover the opt-in gate specifically
+    # override this.
+    n.wsrfc_opt_in = True
     return n
 
 
