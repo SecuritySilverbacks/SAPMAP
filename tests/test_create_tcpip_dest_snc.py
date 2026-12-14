@@ -91,7 +91,12 @@ def test_snc_kwargs_present_with_partnername_only(_snc_reset, _patched_conn):
     server→target leg (an SM59 property), which is independent of
     SAPMAP's own logon-level SNC posture.  Both legitimate on a mixed
     landscape: pyrfc creds for the source, SNC for the target.  Must
-    stay in lockstep with the SOAP envelope's identical gate."""
+    stay in lockstep with the SOAP envelope's identical gate.
+
+    Issue #332 — SNC is meaningful only for ``method="E"`` (there is
+    no network leg to secure on a "Start on Application Server"
+    record), so explicitly request the explicit-host variant.
+    """
     sapmap_rfc.set_snc_config()  # none of secudir/lib/identity set
     node = SAPNode(sid="B", ip="10.0.0.2",
                    snc_partnername="p/cstb:sapn2a",
@@ -100,7 +105,8 @@ def test_snc_kwargs_present_with_partnername_only(_snc_reset, _patched_conn):
     r = sapmap_rfc.create_tcpip_destination(
         node, target_host="10.0.0.2", target_sid="B",
         target_gw_port="4800", creds=Credentials("u", "p"),
-        snc_partnername="p/cstb:sapn2a")
+        snc_partnername="p/cstb:sapn2a",
+        method="E")
     assert r["success"]
     fm, kwargs = _patched_conn.calls[0]
     assert kwargs.get("SNC_ACTIVE") == "X"
@@ -127,10 +133,14 @@ def test_snc_kwargs_present_when_fully_configured(_snc_reset, _patched_conn):
                    snc_partnername="p/cstb:sapn2a",
                    instances=[InstanceInfo(instance_nr="00", ip="10.0.0.3",
                                            ports={4800: "gateway_snc"})])
+    # Issue #332 — SNC+GATEWAY_SERVICE are only meaningful for
+    # method="E" (SNC secures the registered-program network leg;
+    # GATEWAY_SERVICE picks which gateway port handles it).
     r = sapmap_rfc.create_tcpip_destination(
         node, target_host="10.0.0.3", target_sid="C",
         target_gw_port="4800", creds=Credentials("u", "p"),
-        snc_partnername="p/cstb:sapn2a")
+        snc_partnername="p/cstb:sapn2a",
+        method="E")
     assert r["success"]
     fm, kwargs = _patched_conn.calls[0]
     assert fm == sapmap_rfc.DEST_RFC_TCPIP_CREATE
