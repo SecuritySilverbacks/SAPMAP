@@ -407,6 +407,14 @@ def _wsrfc_params_for(node) -> dict:
     if not override and not opt_in:
         return {}
 
+    # PR 5f — honour the per-node opt-out BEFORE any URL/path parsing so
+    # the dispatcher sees ``{}`` and routes to LEGACY (classic CPIC) even
+    # when the scanner left a confirmed verdict on the node.  Operators
+    # pin this via GUI ctx-menu / scripting / REST / MCP when they want
+    # a wsRFC-capable host kept on CPIC permanently.
+    if bool(getattr(node, "wsrfc_disabled", False)):
+        return {}
+
     host = port = path = ""
     # PR 5f — also return the actual WS scheme so the caller's operator
     # log can show the TRUE transport (ws:// vs wss://) instead of a
