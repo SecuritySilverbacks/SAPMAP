@@ -7618,6 +7618,47 @@ def clear_sxpg_dest_cache(node) -> None:
             pass
 
 
+# Stale-destination detection (issue #328): PROGRAM_START_ERROR is the
+# explicit SAP signal that a reused SM59 TCP/IP row's gateway-registered
+# sapxpg program ID is no longer alive — the SM59 record survives a
+# kernel restart / sapxpg child exit / GW ACL reload, but the program-ID
+# binding does not. SXPG_STEP_XPG_START then either raises
+# PROGRAM_START_ERROR msg_number=000 (ABAP seam) or returns STATUS=""
+# with an empty LOG (which execute_remote_command's parser would
+# otherwise misread as "ran, no output" — the File Browser and OS
+# Command Terminal both fall silent on A4H when that happens). The
+# caller in execute_local_command uses this to invalidate the cache,
+# delete the dead SM59 row, create a fresh destination, and retry once.
+_SXPG_STALE_DEST_MARKERS = ("PROGRAM_START_ERROR",)
+
+
+def _is_stale_sxpg_dest_error(result: dict) -> bool:
+    """True when execute_remote_command's error points at a dead SM59 row."""
+    err = str((result or {}).get("error", "") or "")
+    if not err:
+        return False
+    return any(m in err for m in _SXPG_STALE_DEST_MARKERS)
+
+
+def _delete_sxpg_destination(node, dest_name: str, creds,
+                              *, prefer: str = "") -> bool:
+    """Best-effort DEST_RFC_TCPIP_DELETE of a stale SM59 TCP/IP row.
+
+    Mirrors the pattern in sapmap_cleanup.cleanup_destinations. Errors
+    are logged at debug and never raised — the caller re-creates the
+    row immediately so a failed delete only costs one orphaned SM59
+    entry (the operator can sweep via Cleanup All Destinations).
+    """
+    try:
+        with _get_connection(node, creds, prefer=prefer) as conn:
+            conn.call("DEST_RFC_TCPIP_DELETE", DESTINATION=dest_name)
+        return True
+    except Exception as e:
+        logger.debug(f"{node.sid}: DEST_RFC_TCPIP_DELETE "
+                     f"{dest_name!r} failed: {e}")
+        return False
+
+
 def _resolve_gateway_service(node, snc=None) -> str:
     """Pick the gateway service port for a registered-program (sapxpg)
     TCP/IP destination on ``node`` — SNC-aware (issue #172).
@@ -7941,16 +7982,38 @@ def execute_local_command(node: SAPNode, command: str, params: str,
     if cached_dest:
         dest_name = cached_dest
         try:
-            return execute_remote_command(
+            cached_res = execute_remote_command(
                 node, dest_name, command, params, creds,
                 long_params=long_params, prefer=prefer)
         except Exception:
-            # Cache could be stale (operator deleted dest, etc.);
-            # fall through to full discovery.
+            # Cache could point at a dest that no longer exists
+            # (operator deleted it); fall through to full discovery.
             try:
                 delattr(node, "_sxpg_dest_cache")
             except Exception:
                 pass
+        else:
+            if _is_stale_sxpg_dest_error(cached_res):
+                # Issue #328: the SM59 row survives but the gateway's
+                # registered sapxpg program is dead. Delete the stale
+                # row, drop every cache attribute, and fall through to
+                # a full re-discover + recreate pass. Without this the
+                # File Browser / OS Command Terminal return silent
+                # empty stdout forever on a 2-month-stale A4H dest.
+                print(f"[*] {node.sid}: Cached SXPG dest "
+                      f"{cached_dest!r} returned PROGRAM_START_ERROR "
+                      f"— the registered sapxpg program is gone. "
+                      f"Deleting the stale row and recreating.")
+                _delete_sxpg_destination(
+                    node, cached_dest, creds, prefer=prefer)
+                for _attr in ("_sxpg_dest_cache",
+                              "_sxpg_dest_cache_err"):
+                    try:
+                        delattr(node, _attr)
+                    except Exception:
+                        pass
+            else:
+                return cached_res
 
     # Negative cache (issue #221): when a recent DEST_RFC_TCPIP_CREATE
     # attempt on this node failed (missing S_RFC_ADM / FL046, gateway
@@ -8002,6 +8065,13 @@ def execute_local_command(node: SAPNode, command: str, params: str,
     # DEST_RFC_TCPIP_CREATE): if any sapxpg dest pointing at this host
     # already exists, we can reuse it instead of failing.
     dest_name = None
+    # Issue #328: when the final execute_remote_command returns
+    # PROGRAM_START_ERROR, we want to recreate only if the dest was
+    # picked up by the RFCDES scan below (stale program-ID binding on
+    # an inherited SM59 row). A dest create_tcpip_destination just made
+    # inside this call cannot be stale by construction — skip the
+    # retry there to avoid loops on a persistent systemic denial.
+    reused_from_rfcdes = False
     try:
         with _get_connection(node, creds, prefer=prefer) as conn:
             try:
@@ -8057,10 +8127,12 @@ def execute_local_command(node: SAPNode, command: str, params: str,
 
                 if own_match:
                     dest_name = own_match
+                    reused_from_rfcdes = True
                     print(f"[*] {node.sid}: Reusing SAPMAP-created "
                           f"TCP/IP dest {dest_name!r} for SXPG")
                 elif alias_match:
                     dest_name = alias_match
+                    reused_from_rfcdes = True
                     print(f"[*] {node.sid}: Reusing existing "
                           f"TCP/IP dest {dest_name!r} for SXPG")
             except Exception:
@@ -8131,5 +8203,88 @@ def execute_local_command(node: SAPNode, command: str, params: str,
         pass
 
     # Execute command via the destination
-    return execute_remote_command(node, dest_name, command, params, creds, prefer=prefer,
-                                  long_params=long_params)
+    res = execute_remote_command(node, dest_name, command, params, creds, prefer=prefer,
+                                 long_params=long_params)
+
+    # Issue #328 — stale-destination recovery on the reused-via-RFCDES
+    # path: when the SM59 row was picked up by the scan above and the
+    # call comes back with PROGRAM_START_ERROR, the gateway's
+    # registered sapxpg program ID against that row is dead. Delete
+    # the stale row, create a fresh destination, retry once, and
+    # memoize the new name so bulk callers don't hit the same slow
+    # path again. Freshly created dests from this very call skip the
+    # retry (reused_from_rfcdes stays False) — their program binding
+    # is live by construction, so a PROGRAM_START_ERROR there points
+    # at a different root cause we should surface, not loop on.
+    if _is_stale_sxpg_dest_error(res) and reused_from_rfcdes:
+        print(f"[*] {node.sid}: Reused SXPG dest {dest_name!r} "
+              f"returned PROGRAM_START_ERROR — the sapxpg program "
+              f"binding is stale. Deleting the row and creating a "
+              f"fresh destination, then retrying once.")
+        _delete_sxpg_destination(node, dest_name, creds, prefer=prefer)
+        for _attr in ("_sxpg_dest_cache", "_sxpg_dest_cache_err"):
+            try:
+                delattr(node, _attr)
+            except Exception:
+                pass
+        gw_port = _resolve_gateway_service(node)
+        host = _sapxpg_dest_host(node, gw_port)
+        if not host:
+            # Review finding (#328 ux-2): previously this branch
+            # silently returned the original PROGRAM_START_ERROR with
+            # no hint that the recovery itself gave up. Name the cause
+            # so the operator doesn't wait on a recovery that never ran.
+            print(f"[!] {node.sid}: stale-dest recovery aborted — no "
+                  f"IP/hostname for node (cannot pick a target host "
+                  f"for the fresh TCP/IP dest). Original "
+                  f"PROGRAM_START_ERROR surfaced as-is.")
+            return res
+        create_result = create_tcpip_destination(
+            node, target_host=host, target_sid=node.sid,
+            target_gw_port=gw_port, creds=creds,
+            snc_partnername=getattr(node, "snc_partnername", "") or "",
+        )
+        if not create_result.get("success"):
+            # Review finding (#328 ux-2 + integration-2): previously
+            # the create failure message was discarded and bulk callers
+            # kept grinding the same RFCDES scan + create cycle on
+            # every call. Surface the cause AND seed the negative
+            # cache (mirrors the main create path at the top of this
+            # function so a loop short-circuits for the classified TTL).
+            _msg = create_result.get("message", "") or "unknown"
+            print(f"[!] {node.sid}: stale-dest recovery aborted — "
+                  f"fresh TCP/IP dest create failed ({_msg}). Original "
+                  f"PROGRAM_START_ERROR surfaced as-is; bulk callers "
+                  f"short-circuit via _sxpg_dest_cache_err TTL.")
+            _ttl = _classify_sxpg_create_error_ttl(_msg)
+            try:
+                node._sxpg_dest_cache_err = (_msg, time.time(), False, _ttl)
+            except Exception:
+                pass
+            return res
+        fresh_dest = create_result["dest_name"]
+        try:
+            node._sxpg_dest_cache = fresh_dest
+        except Exception:
+            pass
+        retry_res = execute_remote_command(
+            node, fresh_dest, command, params, creds,
+            prefer=prefer, long_params=long_params)
+        if _is_stale_sxpg_dest_error(retry_res):
+            # The retry on a FRESH dest also comes back stale — the
+            # gateway's registered sapxpg is gone for a reason that
+            # outlives any single SM59 row (kernel misconfig, program
+            # entry missing from /usr/sap/<SID>/SYS/exe/run, GW ACL
+            # block). Make sure the operator sees the recovery ran
+            # and did not fix it — the surfaced error tells them to
+            # dig into the gateway side, not into SM59 again.
+            print(f"[!] {node.sid}: stale-dest recovery completed — "
+                  f"fresh dest {fresh_dest!r} ALSO returned "
+                  f"PROGRAM_START_ERROR. The gateway's sapxpg program "
+                  f"registration is broken for all callers; this is "
+                  f"not a stale-SM59-row issue. Check the gateway "
+                  f"(/usr/sap/<SID>/SYS/exe/run/sapxpg entry, "
+                  f"gw/internal_hosts, GW ACLs).")
+        return retry_res
+
+    return res
