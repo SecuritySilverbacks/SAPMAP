@@ -140,6 +140,32 @@ def _py3_params(python3_spec: str, python_args: str) -> tuple:
 
 
 # --------------------------------------------------------------------------
+# Issue #328 follow-up — broken-gateway fallback short-circuit.
+#
+# When the stale-dest recovery in sapmap_rfc.execute_local_command
+# concludes that even a fresh SM59 row returns PROGRAM_START_ERROR —
+# i.e. the gateway's sapxpg binding itself is broken — its exec_fn
+# result carries the SAP error string with "PROGRAM_START_ERROR".
+# Running any more fallbacks (12 ls candidates in _list_dir_via_names
+# + file-redirect) will each kick off their OWN recovery pass through
+# a fresh exec_fn call, creating a dozen orphan SAPMAP_<SID>_* SM59
+# rows per directory click (exactly the A4H log symptom in the
+# follow-up bug report). Abandon the chain the moment we see the
+# marker; the node-level broken-gateway TTL in sapmap_rfc short-
+# circuits subsequent clicks before they even reach this module.
+_SXPG_BROKEN_GATEWAY_MARKER = "PROGRAM_START_ERROR"
+
+
+def _is_broken_sxpg_gateway(result) -> bool:
+    """True when ``exec_fn`` reports the SXPG gateway is broken."""
+    try:
+        err = str((result or {}).get("error", "") or "")
+    except Exception:
+        return False
+    return _SXPG_BROKEN_GATEWAY_MARKER in err
+
+
+# --------------------------------------------------------------------------
 # TargetFS
 # --------------------------------------------------------------------------
 
@@ -760,6 +786,17 @@ class TargetFS:
         r = self.exec_fn("/bin/ls",
                           f"-la --time-style=+%Y-%m-%dT%H:%M:%S "
                           f"{remote_path}")
+        # Issue #328 follow-up: broken-gateway short-circuit. Any
+        # PROGRAM_START_ERROR means execute_local_command's recovery
+        # already ran, failed, and stamped the node-level TTL; every
+        # further fallback here would only orphan more SM59 rows.
+        if _is_broken_sxpg_gateway(r):
+            err = str(r.get("error", "") or "").strip()
+            print(f"[-] {self.label}: SXPG channel broken on the "
+                  f"target gateway — abandoning listing fallback "
+                  f"chain to avoid orphan SM59 rows. {err}")
+            return {"ok": False, "path": remote_path, "entries": [],
+                     "error": err or "broken SXPG gateway"}
         lines = r.get("output", []) or []
 
         # Detect "no such file" in the first line before deciding to
@@ -779,6 +816,14 @@ class TargetFS:
         )
         if needs_retry:
             r2 = self.exec_fn("/bin/ls", f"-la {remote_path}")
+            if _is_broken_sxpg_gateway(r2):
+                err = str(r2.get("error", "") or "").strip()
+                print(f"[-] {self.label}: SXPG channel broken on the "
+                      f"target gateway — abandoning listing fallback "
+                      f"chain to avoid orphan SM59 rows. {err}")
+                return {"ok": False, "path": remote_path,
+                         "entries": [],
+                         "error": err or "broken SXPG gateway"}
             lines2 = r2.get("output", []) or []
             if lines2:
                 first2 = lines2[0].lower()
@@ -802,6 +847,14 @@ class TargetFS:
                 "/bin/sh",
                 f"-c ls${{IFS}}-la${{IFS}}"
                 f"--time-style=+%Y-%m-%dT%H:%M:%S${{IFS}}{p}")
+            if _is_broken_sxpg_gateway(r3):
+                err = str(r3.get("error", "") or "").strip()
+                print(f"[-] {self.label}: SXPG channel broken on the "
+                      f"target gateway — abandoning listing fallback "
+                      f"chain to avoid orphan SM59 rows. {err}")
+                return {"ok": False, "path": remote_path,
+                         "entries": [],
+                         "error": err or "broken SXPG gateway"}
             lines3 = r3.get("output", []) or []
             if lines3:
                 first3 = lines3[0].lower()
@@ -918,6 +971,19 @@ class TargetFS:
         ]
         for prog, args, tag in candidates:
             r = self.exec_fn(prog, args)
+            # Issue #328 follow-up: broken-gateway short-circuit.
+            # Without this guard, the 12-candidate loop below spawns
+            # a fresh execute_local_command recovery per attempt, so
+            # a single File Browser click on a dead-gateway system
+            # (A4H in the bug report) orphans a dozen SAPMAP_<SID>_*
+            # SM59 rows. Return None so _list_dir_linux falls to its
+            # terminal error branch instead of trying file-redirect.
+            if _is_broken_sxpg_gateway(r):
+                err = str(r.get("error", "") or "").strip()
+                print(f"[-] {self.label}: {tag} → SXPG channel "
+                      f"broken on the target gateway — abandoning "
+                      f"candidate loop. {err}")
+                return None
             lines = r.get("output", []) or []
             if not lines:
                 continue
@@ -1024,9 +1090,19 @@ class TargetFS:
 
         print(f"[*] {self.label}:   file-redirect: "
               f"ls -1 {p} > {tmp}")
-        self.exec_fn(
+        redirect_r = self.exec_fn(
             "/bin/sh",
             f"-c ls${{IFS}}-1${{IFS}}{p}${{IFS}}>{tmp}")
+        # Issue #328 follow-up: broken-gateway short-circuit. The
+        # file-redirect path uses the same SXPG channel as the
+        # variants above; if those just hit PROGRAM_START_ERROR
+        # this one will too, and would orphan one more SM59 row.
+        if _is_broken_sxpg_gateway(redirect_r):
+            err = str(redirect_r.get("error", "") or "").strip()
+            print(f"[-] {self.label}:   file-redirect: SXPG channel "
+                  f"broken on the target gateway — abandoning "
+                  f"file-redirect fallback. {err}")
+            return None
 
         st = self._stat_linux(tmp)
         if not st.get("ok") or not st.get("exists") \
@@ -1472,6 +1548,17 @@ class TargetFS:
         print(f"[*] {self.label}: list_dir_windows({remote_path!r}) — "
               f"trying `dir /-C /A`")
         r = self._win_cmd(f'dir /-C /A "{remote_path}"')
+        # Issue #328 follow-up: broken-gateway short-circuit (Windows
+        # twin). Same rationale as the Linux side — any
+        # PROGRAM_START_ERROR means the gateway's sapxpg binding is
+        # dead and further fallbacks would orphan more SM59 rows.
+        if _is_broken_sxpg_gateway(r):
+            err = str(r.get("error", "") or "").strip()
+            print(f"[-] {self.label}: SXPG channel broken on the "
+                  f"target gateway — abandoning Windows listing "
+                  f"fallback chain to avoid orphan SM59 rows. {err}")
+            return {"ok": False, "path": remote_path, "entries": [],
+                     "error": err or "broken SXPG gateway"}
         lines = r.get("output", []) or []
         print(f"[*] {self.label}:   dir /-C /A returned "
               f"success={r.get('success')} lines={len(lines)}")
@@ -1549,6 +1636,13 @@ class TargetFS:
         size, mtime, and is_dir.
         """
         r = self._win_cmd(f'dir /B /A "{remote_path}"')
+        # Issue #328 follow-up: broken-gateway short-circuit (Windows).
+        if _is_broken_sxpg_gateway(r):
+            err = str(r.get("error", "") or "").strip()
+            print(f"[-] {self.label}:   dir /B /A → SXPG channel "
+                  f"broken on the target gateway — abandoning "
+                  f"Windows names-only fallback. {err}")
+            return None
         lines = r.get("output", []) or []
         print(f"[*] {self.label}:   dir /B /A returned "
               f"success={r.get('success')} lines={len(lines)}")
@@ -1623,7 +1717,16 @@ class TargetFS:
             remote_path.rstrip("\\") + "\\x", ".dir")
         print(f"[*] {self.label}:   file-redirect: "
               f'dir /B /A "{remote_path}" > "{tmp}"')
-        self._win_cmd(f'dir /B /A "{remote_path}" >"{tmp}"')
+        redirect_r = self._win_cmd(
+            f'dir /B /A "{remote_path}" >"{tmp}"')
+        # Issue #328 follow-up: broken-gateway short-circuit (Windows
+        # file-redirect twin).
+        if _is_broken_sxpg_gateway(redirect_r):
+            err = str(redirect_r.get("error", "") or "").strip()
+            print(f"[-] {self.label}:   file-redirect: SXPG channel "
+                  f"broken on the target gateway — abandoning "
+                  f"Windows file-redirect fallback. {err}")
+            return None
 
         r = self._win_cmd(f'type "{tmp}"')
         lines = r.get("output", []) or []

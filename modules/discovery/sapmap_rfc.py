@@ -758,6 +758,69 @@ def _wsrfc_resolve_route(node: "SAPNode", prefer: str = ""):
     return (WSRFC_ROUTE_WSRFC, wsrfc_params)
 
 
+# Issue #328 follow-up: wsRFC "routing via classic CPIC" banner dedup.
+# The two legacy-fallback banners (wsrfc_disabled=True and the PR 5g
+# default opt-in posture) used to print on every _get_connection
+# invocation, flooding the log at ~50 lines/min during a File Browser
+# session on the A4H box in the bug report. They are informational,
+# not actionable per call — operators only need to see the gate once
+# per node per short window. The dedup state lives on the SAPNode so
+# a per-node toggle (REST handler flipping wsrfc_opt_in, right-click
+# 'Enable wsRFC for this host') can re-arm the notice via
+# clear_wsrfc_inactive_notice(), guaranteeing the next classic-CPIC
+# fallback after a toggle still gets its reason surfaced.
+_WSRFC_INACTIVE_NOTICE_TTL_S = 60.0
+
+
+def _emit_wsrfc_inactive_once(node, banner_type: str,
+                                message: str) -> None:
+    """Rate-limit a wsRFC "routing via classic CPIC" banner.
+
+    Prints ``message`` the first time it fires for this ``(node,
+    banner_type)`` pair, then suppresses repeats for
+    ``_WSRFC_INACTIVE_NOTICE_TTL_S`` seconds (debug-logged instead,
+    so post-mortem log diving still sees the gate fire every time).
+
+    ``banner_type`` is a short slug naming which gate closed —
+    "disabled" (operator pin) vs "opt_in_default" (PR 5g default).
+    A transition between banners re-prints: an operator who flipped
+    from wsrfc_disabled to wsrfc_opt_in-missing sees the new reason
+    immediately rather than waiting a full TTL.
+    """
+    now = time.time()
+    last = getattr(node, "_wsrfc_inactive_last_logged", None)
+    if (isinstance(last, tuple) and len(last) == 2
+            and last[0] == banner_type
+            and (now - last[1]) < _WSRFC_INACTIVE_NOTICE_TTL_S):
+        logger.debug(f"{getattr(node, 'sid', '?')}: {message} "
+                     f"(deduped — same banner within "
+                     f"{int(_WSRFC_INACTIVE_NOTICE_TTL_S)}s)")
+        return
+    print(message)
+    try:
+        node._wsrfc_inactive_last_logged = (banner_type, now)
+    except Exception:
+        pass
+
+
+def clear_wsrfc_inactive_notice(node) -> None:
+    """Re-arm the wsRFC inactive banner for the next legacy fall-
+    through on ``node``.
+
+    Call this when the operator toggles the gate — flipping
+    ``wsrfc_opt_in`` via the right-click 'Enable wsRFC for this
+    host' action, clearing ``wsrfc_disabled``, or pinning a
+    ``wsrfc_override``. Without the re-arm the next classic-CPIC
+    fallback within the TTL window would be silent and the operator
+    wouldn't see WHY SAPMAP didn't honour the toggle (useful when
+    the toggle was ineffective because another gate still closed).
+    """
+    try:
+        delattr(node, "_wsrfc_inactive_last_logged")
+    except Exception:
+        pass
+
+
 def _get_connection(node: SAPNode, creds: Credentials = None,
                      host_override: str = "", *, prefer: str = ""):
     """Create an RFC connection to a node using credentials.
@@ -968,15 +1031,22 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
         # / MCP toggle also unsticks the red row.
         if bool(getattr(node, "wsrfc_available", False)):
             if bool(getattr(node, "wsrfc_disabled", False)):
-                print(f"[*] {node.sid}: wsRFC endpoint detected but "
-                      f"operator-disabled — routing via classic CPIC "
-                      f"(wsrfc_disabled=True)")
+                # Issue #328 follow-up: dedup via _emit_wsrfc_inactive_once
+                # — this banner used to fire on every _get_connection call
+                # (~50/min during a File Browser session on A4H).
+                _emit_wsrfc_inactive_once(
+                    node, "disabled",
+                    f"[*] {node.sid}: wsRFC endpoint detected but "
+                    f"operator-disabled — routing via classic CPIC "
+                    f"(wsrfc_disabled=True)")
             elif not bool(getattr(node, "wsrfc_opt_in", False)) and \
                     not (getattr(node, "wsrfc_override", "") or "").strip():
-                print(f"[*] {node.sid}: wsRFC endpoint detected but "
-                      f"INACTIVE (opt-in required; PR 5g) — routing via "
-                      f"classic CPIC.  Right-click &rarr; 'Enable wsRFC for "
-                      f"this host' to activate, or pin a wsrfc_override URL")
+                _emit_wsrfc_inactive_once(
+                    node, "opt_in_default",
+                    f"[*] {node.sid}: wsRFC endpoint detected but "
+                    f"INACTIVE (opt-in required; PR 5g) — routing via "
+                    f"classic CPIC.  Right-click &rarr; 'Enable wsRFC for "
+                    f"this host' to activate, or pin a wsrfc_override URL")
             try:
                 if getattr(node, "wsrfc_last_dial_error", ""):
                     node.wsrfc_last_dial_error = ""
@@ -7610,12 +7680,32 @@ def clear_sxpg_dest_cache(node) -> None:
     create attempts to fail (granted S_RFC_ADM, restarted the gateway,
     rotated credentials) and wants the next ``execute_local_command``
     to retry immediately instead of waiting for the TTL to expire.
+
+    Issue #328 follow-up: also clears ``_sxpg_broken_gateway_until``
+    (the broken-gateway short-circuit TTL set when a fresh recovery
+    dest ALSO returned PROGRAM_START_ERROR) so an operator who just
+    fixed the gateway side — reinstalled the sapxpg binary, fixed
+    gw/reg_info, flipped GW ACLs — gets the next call to actually try.
     """
-    for _attr in ("_sxpg_dest_cache", "_sxpg_dest_cache_err"):
+    for _attr in ("_sxpg_dest_cache", "_sxpg_dest_cache_err",
+                  "_sxpg_broken_gateway_until"):
         try:
             delattr(node, _attr)
         except Exception:
             pass
+
+
+# Issue #328 follow-up: broken-gateway short-circuit TTL. When the
+# tail recovery pass finds that a freshly-created SM59 row ALSO
+# returns PROGRAM_START_ERROR, the gateway's registered sapxpg
+# program is broken for all callers — not a stale-row problem.
+# Stamp this TTL on the node and short-circuit subsequent
+# execute_local_command calls so a caller fallback chain (File
+# Browser's 12-variant ls loop, OS Terminal retries, LPE chunk
+# uploads) does not spawn a fresh recovery pass per attempt —
+# which would create a dozen orphan SAPMAP_<SID>_* SM59 rows per
+# directory click on a dead-gateway system like A4H in the log.
+_SXPG_BROKEN_GATEWAY_TTL_S = 60.0
 
 
 # Stale-destination detection (issue #328): PROGRAM_START_ERROR is the
@@ -7644,18 +7734,35 @@ def _delete_sxpg_destination(node, dest_name: str, creds,
                               *, prefer: str = "") -> bool:
     """Best-effort DEST_RFC_TCPIP_DELETE of a stale SM59 TCP/IP row.
 
-    Mirrors the pattern in sapmap_cleanup.cleanup_destinations. Errors
-    are logged at debug and never raised — the caller re-creates the
-    row immediately so a failed delete only costs one orphaned SM59
-    entry (the operator can sweep via Cleanup All Destinations).
+    Mirrors the pattern in sapmap_cleanup.cleanup_destinations. The
+    caller re-creates the row immediately so a failed delete only
+    costs one orphaned SM59 entry (the operator can sweep via Cleanup
+    All Destinations).
+
+    Issue #328 follow-up (operator-visible failure): previously a
+    failed delete was swallowed at ``logger.debug`` — the recovery
+    loop ran silently and kept rediscovering the SAME old stale row
+    on every subsequent call (because the delete never stuck). The
+    A4H log in the follow-up bug report showed exactly that symptom.
+    Now a failure prints a one-line diagnostic naming the row and the
+    reason, so operators can tell the difference between "recovery
+    succeeded, gateway still broken" and "delete itself refused".
     """
     try:
         with _get_connection(node, creds, prefer=prefer) as conn:
             conn.call("DEST_RFC_TCPIP_DELETE", DESTINATION=dest_name)
         return True
     except Exception as e:
+        # Keep debug line for post-hoc log analysis; also emit a
+        # visible line so operators actually see the recovery step
+        # failed instead of waiting on a loop they cannot diagnose.
         logger.debug(f"{node.sid}: DEST_RFC_TCPIP_DELETE "
                      f"{dest_name!r} failed: {e}")
+        print(f"[!] {node.sid}: DEST_RFC_TCPIP_DELETE {dest_name!r} "
+              f"failed ({e}) — stale SM59 row will survive and may "
+              f"be rediscovered on the next call. Operator can "
+              f"delete it manually via SM59 or Cleanup All "
+              f"Destinations.")
         return False
 
 
@@ -7974,6 +8081,42 @@ def execute_local_command(node: SAPNode, command: str, params: str,
     """
     result = {"success": False, "output": [], "error": ""}
 
+    # Issue #328 follow-up: broken-gateway short-circuit. The tail
+    # recovery pass may have already proven that even a freshly-
+    # created SM59 row returns PROGRAM_START_ERROR — meaning the
+    # gateway's sapxpg binding itself is dead (missing binary, broken
+    # gw/reg_info, GW ACL block). A caller fallback chain (File
+    # Browser cycling 12 ls variants, OS Terminal retries, LPE chunk
+    # uploads) would otherwise re-run the full RFCDES scan + delete +
+    # create pass on EVERY call, orphaning a fresh SAPMAP_<SID>_* row
+    # per attempt. The TTL burns down fast so a sapadm fix on the box
+    # unsticks SAPMAP within a minute without requiring a restart —
+    # or operator can clear immediately via clear_sxpg_dest_cache.
+    broken_until = getattr(node, "_sxpg_broken_gateway_until", None)
+    if broken_until is not None:
+        try:
+            broken_ts, broken_hint = broken_until
+        except Exception:
+            broken_ts, broken_hint = (0.0, "")
+        if time.time() - broken_ts < _SXPG_BROKEN_GATEWAY_TTL_S:
+            result["error"] = (
+                f"PROGRAM_START_ERROR — gateway sapxpg binding "
+                f"broken for all callers (last recovery attempt "
+                f"against {broken_hint!r} also failed). Short-"
+                f"circuited for "
+                f"{int(_SXPG_BROKEN_GATEWAY_TTL_S)}s to avoid "
+                f"orphaning SM59 rows. Check "
+                f"/usr/sap/{node.sid}/SYS/exe/run/sapxpg, "
+                f"gw/reg_info, GW ACLs; then call "
+                f"clear_sxpg_dest_cache(node) to retry immediately."
+            )
+            return result
+        # TTL expired — clear and fall through to a fresh attempt.
+        try:
+            delattr(node, "_sxpg_broken_gateway_until")
+        except Exception:
+            pass
+
     # Per-node cache: once we discover a usable self-referencing
     # TCP/IP destination, reuse it directly on subsequent calls so
     # bulk operations (LPE binary chunk upload, etc.) don't repeat
@@ -8285,6 +8428,30 @@ def execute_local_command(node: SAPNode, command: str, params: str,
                   f"not a stale-SM59-row issue. Check the gateway "
                   f"(/usr/sap/<SID>/SYS/exe/run/sapxpg entry, "
                   f"gw/internal_hosts, GW ACLs).")
+            # Issue #328 follow-up: stamp the broken-gateway short-
+            # circuit TTL so the caller's fallback chain (File
+            # Browser's 12-variant ls loop that sparked this fix)
+            # stops creating a fresh SAPMAP_<SID>_* row per attempt.
+            # Clear the positive cache too — the memoized fresh_dest
+            # is useless, keeping it would send the next cached-path
+            # call back through delete + recreate before the fast-
+            # path short-circuit above would catch it.
+            try:
+                node._sxpg_broken_gateway_until = (
+                    time.time(), fresh_dest)
+            except Exception:
+                pass
+            try:
+                delattr(node, "_sxpg_dest_cache")
+            except Exception:
+                pass
+            # Delete the useless fresh_dest too — it was created
+            # inside this call, the gateway was broken from the
+            # moment we created it, and leaving it around pollutes
+            # SM59 without any upside. Best-effort: visible failure
+            # via _delete_sxpg_destination's own diagnostic.
+            _delete_sxpg_destination(
+                node, fresh_dest, creds, prefer=prefer)
         return retry_res
 
     return res

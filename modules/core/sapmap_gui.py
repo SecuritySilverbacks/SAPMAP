@@ -10942,6 +10942,19 @@ def create_app(api: SAPMAPApi) -> Bottle:
             node.wsrfc_last_dial_error = ""
             print(f"[*] {sid}: wsRFC last-dial-error cleared (operator "
                   f"applied a posture remedy)")
+        # Issue #328 follow-up: re-arm the wsRFC "routing via classic
+        # CPIC" dedup banner on any posture change so the next legacy
+        # fall-through (if the operator's toggle didn't actually flip
+        # the gate they expected — e.g. set wsrfc_opt_in but
+        # wsrfc_disabled also ON) prints its reason fresh instead of
+        # being silently deduped within the TTL window.
+        if _wrote_posture:
+            try:
+                from modules.discovery.sapmap_rfc import (
+                    clear_wsrfc_inactive_notice)
+                clear_wsrfc_inactive_notice(node)
+            except Exception:
+                pass
         return json.dumps({"status": "ok",
                             "wsrfc_override": node.wsrfc_override,
                             "wsrfc_tls_verify": node.wsrfc_tls_verify,
