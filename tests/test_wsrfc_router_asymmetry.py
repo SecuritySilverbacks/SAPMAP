@@ -64,6 +64,10 @@ def _mk_node(sid: str = "S4H",
         n.wsrfc_info = {}
     n.wsrfc_override = wsrfc_override
     n.saprouter = node_saprouter
+    # PR 5g — wsRFC is now opt-in; auto-enable here so these tests still
+    # exercise the wsRFC route (the ones that test the opt-out code path
+    # already override this).
+    n.wsrfc_opt_in = True
     return n
 
 
@@ -313,7 +317,14 @@ def test_sapnode_round_trip_preserves_via_saprouter_keys():
 def test_sapnode_legacy_sapmap_load_without_via_saprouter():
     """A .sapmap file saved before PR 5 (no via_saprouter key) loads
     through ``SAPNode.from_dict`` without issue AND the gate predicate
-    defaults to falsy — this is the actual on-disk regression surface."""
+    defaults to falsy — this is the actual on-disk regression surface.
+
+    PR 5g — the dispatch result for this legacy node changes from
+    ``WSRFC`` to ``LEGACY``: pre-PR-5g the scanner verdict auto-promoted
+    the transport, but PR 5g made wsRFC opt-in.  Legacy saves loaded
+    into a PR-5g build get classic CPIC until the operator opts in —
+    this is the intended behavioural flip and the test pins it here so
+    a future regression can't silently re-promote legacy nodes."""
     legacy_dict = {
         "sid": "S4H",
         "ip": "10.0.0.1",
@@ -331,8 +342,17 @@ def test_sapnode_legacy_sapmap_load_without_via_saprouter():
     }
     n = SAPNode.from_dict(legacy_dict)
     assert n.wsrfc_info.get("via_saprouter") is None  # not coerced
+    assert n.wsrfc_opt_in is False  # not auto-opted-in on load
     route, _ = sapmap_rfc._wsrfc_resolve_route(n)
-    assert route == sapmap_rfc.WSRFC_ROUTE_WSRFC  # unchanged behaviour
+    assert route == sapmap_rfc.WSRFC_ROUTE_LEGACY  # PR 5g — opt-in required
+
+    # Operator opts in → the scanner verdict now routes via wsRFC
+    # (same payload as if the field had been present in the legacy file).
+    n.wsrfc_opt_in = True
+    route2, payload = sapmap_rfc._wsrfc_resolve_route(n)
+    assert route2 == sapmap_rfc.WSRFC_ROUTE_WSRFC
+    assert payload["wshost"] == "10.0.0.1"
+    assert payload["wsport"] == 8000
 
 
 # ---------------------------------------------------------------------------

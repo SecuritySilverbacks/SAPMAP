@@ -435,10 +435,11 @@ def configure_system(sid: str, system_type: str = "",
                      gw_source_ip: str = "", snc_partnername: str = "",
                      wsrfc_override: str = "",
                      wsrfc_tls_verify: str = "",
-                     wsrfc_disabled: str = "") -> str:
+                     wsrfc_disabled: str = "",
+                     wsrfc_opt_in: str = "") -> str:
     """Configure system metadata for a node (type, DB, OS, SAProuter,
     GW source IP, SNC partner name, WSRFC URL override + TLS verify
-    + wsRFC-disable opt-out).
+    + wsRFC-disable opt-out + wsRFC opt-in).
 
     Args:
         sid: Target system SID
@@ -463,10 +464,15 @@ def configure_system(sid: str, system_type: str = "",
             Pass "" to leave the current value unchanged.
         wsrfc_disabled: PR 5f — toggle the per-node wsRFC opt-out
             ("true" / "false").  When True, the dispatcher pins this
-            node on classic CPIC permanently even when the scanner left
-            a confirmed wsRFC endpoint — mirrors the GUI ctx-menu
-            "Disable wsRFC for this host" action.  Pass "" to leave
-            the current value unchanged.
+            node on classic CPIC permanently — hard-off that wins
+            over wsrfc_opt_in.  Pass "" to leave the current value
+            unchanged.
+        wsrfc_opt_in: PR 5g — toggle the per-node wsRFC OPT-IN
+            ("true" / "false").  Default False — classic CPIC runs
+            every authenticated RFC call unless the operator opts in
+            here (or pins a wsrfc_override URL).  Mirrors the GUI
+            ctx-menu "Enable wsRFC for this host" action.  Pass ""
+            to leave the current value unchanged.
     """
     results = {}
     if system_type:
@@ -520,6 +526,12 @@ def configure_system(sid: str, system_type: str = "",
         results["wsrfc_disabled"] = _api(
             "POST", f"/api/node/{sid}/set_wsrfc_override",
             {"wsrfc_disabled": d})
+    if wsrfc_opt_in:
+        # PR 5g — same coercion as wsrfc_disabled.
+        o = wsrfc_opt_in.strip().lower() in ("1", "true", "yes", "on")
+        results["wsrfc_opt_in"] = _api(
+            "POST", f"/api/node/{sid}/set_wsrfc_override",
+            {"wsrfc_opt_in": o})
     return json.dumps(results)
 
 

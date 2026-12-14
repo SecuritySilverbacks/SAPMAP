@@ -95,6 +95,7 @@ def test_route_returns_full_dict_with_verified_cred():
     state, n = _state_with_node()
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.credentials = [Credentials(username="SAPMAP00", password="x",
                                   client="001", instance_nr="00", verified=True)]
     route = find_wsrfc_route_for_node(state, n)
@@ -110,6 +111,7 @@ def test_route_falls_back_to_created_user_when_no_verified_cred():
     state, n = _state_with_node()
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 443, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.created_users = [CreatedUser(
         username="SAPMAP00", sid="S4H", client="001", hostname="h",
         ip="10.0.0.1", instance_nr="00", method="gw_exploit", password="y")]
@@ -129,6 +131,7 @@ def test_route_none_without_any_credential():
     state, n = _state_with_node()
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     # No credentials, no created users
     assert find_wsrfc_route_for_node(state, n) is None
 
@@ -137,6 +140,7 @@ def test_route_rejects_unverified_credentials():
     state, n = _state_with_node()
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.credentials = [Credentials(username="u", password="p", verified=False)]
     assert find_wsrfc_route_for_node(state, n) is None
 
@@ -158,6 +162,7 @@ def test_route_tls_verify_default_true():
     state, n = _state_with_node()
     n.wsrfc_available = True
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.credentials = [Credentials(username="u", password="p", verified=True)]
     # Default — wsrfc_tls_verify not set explicitly, defaults to True
     route = find_wsrfc_route_for_node(state, n)
@@ -169,6 +174,7 @@ def test_route_tls_verify_propagates_false():
     n.wsrfc_available = True
     n.wsrfc_tls_verify = False
     n.wsrfc_info = {"host": "10.0.0.1", "port": 8000, "path": "/sap/bc/rfc"}
+    n.wsrfc_opt_in = True  # PR 5g — opt-in required for wsRFC route
     n.credentials = [Credentials(username="u", password="p", verified=True)]
     route = find_wsrfc_route_for_node(state, n)
     assert route["tls_verify"] is False

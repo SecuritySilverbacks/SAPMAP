@@ -44,6 +44,8 @@ def _mk_wsrfc_node(sid: str = "S4H", snc_name: str = "") -> SAPNode:
         "path": "/sap/bc/rfc",
         "scheme": "wss",
     }
+    # PR 5g — wsRFC is opt-in; these tests exercise the wsRFC route.
+    n.wsrfc_opt_in = True
     if snc_name:
         n.snc_partnername = snc_name
     return n
