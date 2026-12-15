@@ -2,7 +2,12 @@ __pycache__/
 *.pyc
 *.pyo
 states/
-.claude/
+# Ignore the per-user Claude Code state dir, but keep .claude/skills/
+# in the repo — those are shared project skills (repo assets, not user state).
+# Trailing-slash on .claude/ would block git from descending to pick up the
+# negation; use .claude/* so git still enters the directory.
+.claude/*
+!.claude/skills/
 dev_rfc.log
 *.sapmap
 *.log
