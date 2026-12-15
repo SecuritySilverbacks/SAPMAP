@@ -7668,6 +7668,71 @@ _SXPG_POLICY_DENIAL_MARKERS = (
 )
 
 
+# saprfclib surfaces every wsproto LocalProtocolError on send as the same
+# string "WebSocket send failed: LocalProtocolError" (saprfclib/ws.py:451
+# as of 0.2.4).  The underlying wsproto exception carries the connection
+# state at the moment of the failed send ("cannot be sent in state
+# REMOTE_CLOSING" / "CLOSED" / "LOCAL_CLOSING") but the wrapper drops it,
+# and there is no way to tell from here whether the peer closed the
+# session mid-call, whether an earlier reply piggybacked a CloseConnection
+# that only transitioned state later, or whether something in the client
+# got into a bad state on its own.  Matching this exact string is safe:
+# any wsproto LocalProtocolError on send funnels through that one wrapper
+# line, and it is also the only place the substring appears in the
+# dependency's current public error surface.  See upstream
+# randomstr1ng/saprfclib#135 for the ask to include the state (and any
+# queued CloseConnection event) in the raised message.
+_WSRFC_LOCAL_PROTOCOL_MARKER = "WebSocket send failed: LocalProtocolError"
+
+
+def _hint_for_wsrfc_local_protocol_error(node, func_name: str,
+                                          exc_text: str) -> str:
+    """Return an actionable operator-facing hint for ``LocalProtocolError``.
+
+    Returns ``""`` when ``exc_text`` is not the opaque wsRFC pattern —
+    callers keep the original text in that case.  When it does match,
+    returns a multi-line string that names:
+
+      * which FM failed (callers know this; the operator does not),
+      * the known-working alternative (classic CPIC via the 33NN
+        gateway accepts these calls on every box where wsRFC has been
+        observed to fail this way),
+      * the Disable-wsRFC right-click remedy for operators who want to
+        pin this host on CPIC permanently,
+      * the upstream issue a technical user can follow for a real fix.
+
+    Deliberately does NOT auto-fall-back to CPIC — that would silently
+    defy an operator who explicitly picked a wsRFC-only method, same
+    principle as memory ``btp_tls_certifi_238`` on TLS downgrades.
+    SAPMAP's higher-level dispatchers already choose CPIC on failure
+    when the operator left the method on "any SAP user"; this helper
+    just makes the raw error text intelligible when that fallback was
+    not available.
+    """
+    if _WSRFC_LOCAL_PROTOCOL_MARKER not in (exc_text or ""):
+        return ""
+    sid = getattr(node, "sid", "?") or "?"
+    return (
+        f"{sid}: wsRFC refused {func_name} with an opaque session-close "
+        f"(saprfclib surfaces this as {_WSRFC_LOCAL_PROTOCOL_MARKER!r} "
+        f"with no server-side detail; upstream fix tracked at "
+        f"randomstr1ng/saprfclib#135).\n"
+        f"  Classic CPIC on the 33NN gateway accepts the same call on "
+        f"every box tested so far.  Operator remedies, pick one:\n"
+        f"  (a) Switch the method to 'SXPG (via any SAP user)' — the "
+        f"per-call dispatcher tries wsRFC first and automatically falls "
+        f"back to classic CPIC when wsRFC refuses the FM.\n"
+        f"  (b) Right-click the node &rarr; 'Disable wsRFC for this "
+        f"host' to pin every call on classic CPIC (REST: POST "
+        f"/api/node/{sid}/set_wsrfc_override with wsrfc_disabled=true).\n"
+        f"  (c) If you want to help pin the root cause upstream, set "
+        f"SAPMAP_SAPRFCLIB_TRACE=/some/path to capture a saprfclib wire "
+        f"trace of the next attempt and attach it to issue #135 — the "
+        f"0.2.4 redaction covers passwords (0x0117) and logon tickets "
+        f"(0x0670)."
+    )
+
+
 def _classify_sxpg_create_error_ttl(msg: str) -> int:
     """Pick the negative-cache TTL for a failed DEST_RFC_TCPIP_CREATE.
 
@@ -7978,9 +8043,25 @@ def create_tcpip_destination(node: SAPNode, target_host: str,
                 print(f"[+] {node.sid}: Created TCP/IP dest {dest_name} "
                       f"→ {where}")
     except Exception as e:
-        result["message"] = format_rfc_exception(e)
-        print(f"[-] {node.sid}: TCP/IP dest creation error: {format_rfc_exception(e)}")
-        logger.debug(f"TCP/IP dest creation failed: {format_rfc_exception(e)}")
+        raw = format_rfc_exception(e)
+        # Translate saprfclib's opaque "WebSocket send failed:
+        # LocalProtocolError" into actionable guidance — that string
+        # tells the operator nothing about what to do.  See upstream
+        # randomstr1ng/saprfclib#135: the wsproto state the send
+        # failed in is thrown away by the WsTransport wrapper, so we
+        # can't distinguish "server closed mid-session" from a real
+        # client bug from here.  What we CAN say: this FM has been
+        # observed (lab, ABAP Platform 2025 kernel 916, UCON allowlist
+        # in place) to deterministically fail over wsRFC while classic
+        # CPIC accepts the same call — so the useful operator-facing
+        # message points at the fallback path AND the Disable-wsRFC
+        # ctx-menu, instead of parroting the opaque string.
+        hinted = _hint_for_wsrfc_local_protocol_error(
+            node, DEST_RFC_TCPIP_CREATE, raw)
+        result["message"] = hinted or raw
+        print(f"[-] {node.sid}: TCP/IP dest creation error: "
+              f"{hinted or raw}")
+        logger.debug(f"TCP/IP dest creation failed: {raw}")
 
     return result
 
