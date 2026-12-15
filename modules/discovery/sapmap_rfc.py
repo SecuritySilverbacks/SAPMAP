@@ -1280,13 +1280,24 @@ def _get_connection(node: SAPNode, creds: Credentials = None,
 # ---------------------------------------------------------------------------
 
 def test_connection(node: SAPNode, creds: Credentials = None,
-                     host_override: str = "") -> bool:
+                     host_override: str = "",
+                     return_error: bool = False):
     """Test if credentials work by opening a connection and pinging.
 
     `host_override` — force the ASHOST value (see `_get_connection`).
     Used to test RFC destinations against their RFCDES-stored host
     rather than the node's discovered IP, which can differ when the
     landscape uses multiple network paths (internal vs NAT).
+
+    `return_error` — when True, return a ``(ok: bool, err_msg: str)``
+    tuple so the caller can surface the full failure reason instead of
+    a bare False.  Default stays ``bool`` for the many existing
+    boolean-returning call sites.  The error message carries whatever
+    text the dial seam raised — in particular the wsRFC embedded-LOGON
+    remedy paragraph (password-expiration / security-policy / UCON /
+    ``rfc/websocket/external_active`` / "Disable wsRFC for this host"),
+    which previously got stringified to print-log only and never
+    reached the operator's Test Connection modal.
     """
     host_label = host_override or (node.ip or node.hostname)
     try:
@@ -1339,6 +1350,15 @@ def test_connection(node: SAPNode, creds: Credentials = None,
                           f"(host={host_label}, user={creds.username}, "
                           f"client={creds.client}, "
                           f"inst={creds.instance_nr})")
+            if return_error:
+                if ok:
+                    return True, ""
+                detail = "ping returned False"
+                if err_key:
+                    detail += f" ({err_key})"
+                if err_msg:
+                    detail += f": {err_msg}"
+                return False, detail
             return ok
     except Exception as e:
         err = format_rfc_exception(e)
@@ -1359,6 +1379,13 @@ def test_connection(node: SAPNode, creds: Credentials = None,
             print(f"    Check host/instance number — cannot reach the system")
         elif "library" in err.lower() or "sdk" in err.lower() or "load" in err.lower():
             print(f"    SAP NW RFC SDK not found — set the SDK path in settings")
+        if return_error:
+            # `err` already carries the full exception text — the dial
+            # seam's wsRFC-remedy RuntimeError, a LogonError's own
+            # message, a transport error's reason.  Pass it up verbatim
+            # so the Test Connection modal shows the whole remedy
+            # paragraph instead of a hardcoded "Failed".
+            return False, err
         return False
 
 

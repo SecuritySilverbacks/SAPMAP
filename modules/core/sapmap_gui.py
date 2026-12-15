@@ -7299,7 +7299,14 @@ def create_app(api: SAPMAPApi) -> Bottle:
             """pyrfc test_connection by default; SOAP RFC_PING when the
             gateway is firewalled.  Phase 3b: an operator typing in
             credentials and clicking Test on an HTTP-only target
-            otherwise hangs 60s before reporting failure."""
+            otherwise hangs 60s before reporting failure.
+
+            Returns ``(ok, err_msg)`` — the Test Connection modal needs
+            the full remedy text on failure (e.g. the wsRFC embedded-
+            LOGON paragraph raised at the dial seam in sapmap_rfc.py
+            around line 1200), not a hardcoded "Failed" placeholder
+            that leaves the operator nothing to act on.
+            """
             if not sapmap_exploit._gateway_port_reachable(node):
                 endp = _node_icm_endpoint(api.state, node)
                 if endp:
@@ -7312,19 +7319,27 @@ def create_app(api: SAPMAPApi) -> Bottle:
                             user=creds.username,
                             password=creds.password,
                             https=https, timeout=15.0)
-                        return _s.test_connection().get("ok", False)
-                    except Exception:
-                        return False
-            return sapmap_rfc.test_connection(node, creds)
+                        res = _s.test_connection()
+                        if res.get("ok", False):
+                            return True, ""
+                        return False, (res.get("error") or res.get("message")
+                                       or "SOAP RFC_PING returned not-ok "
+                                          "with no detail")
+                    except Exception as e:
+                        return False, f"SOAP RFC_PING: {type(e).__name__}: {e}"
+            return sapmap_rfc.test_connection(node, creds, return_error=True)
 
         if data.get("test_only"):
-            ok = _verify_creds()
-            return json.dumps({"success": ok, "message": "OK" if ok else "Failed"})
+            ok, err_msg = _verify_creds()
+            return json.dumps({
+                "success": ok,
+                "message": "OK" if ok else (err_msg or "Failed"),
+            })
 
         # Test and save credentials
         print(f"[*] Testing credentials for {sid}: user={creds.username}, "
               f"client={creds.client}, instance={creds.instance_nr}")
-        creds.verified = _verify_creds()
+        creds.verified, _verify_err = _verify_creds()
         node.credentials.append(creds)
         if creds.verified:
             print(f"[+] Credentials saved and verified for {sid}")
