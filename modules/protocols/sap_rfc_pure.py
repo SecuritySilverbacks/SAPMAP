@@ -29,7 +29,11 @@ If you see regressions, `pip3 install --upgrade saprfclib` first.
 
 import datetime
 import inspect
+import itertools
 import logging
+import os
+import threading
+import time
 import traceback as _tb
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,65 @@ from saprfclib import (
     TypeDesc      as _TypeDesc,
     FieldDesc     as _FieldDesc,
 )
+
+# ---------------------------------------------------------------------------
+# Optional saprfclib wire tracing (opt-in via SAPMAP_SAPRFCLIB_TRACE)
+# ---------------------------------------------------------------------------
+# Enable by setting SAPMAP_SAPRFCLIB_TRACE to a writable directory path OR
+# a specific file path.  Each wsRFC / RFC connection then gets its own
+# saprfclib RfcTrace file at TRACE_FULL level — the exact format the
+# saprfclib maintainer asks for on issue reports (randomstr1ng/
+# saprfclib#135 and others).
+#
+# Credential safety: saprfclib >= 0.2.4 redacts the scrambled-logon
+# password (tag 0x0117) and the MYSAPSSO2 logon ticket (tag 0x0670) at
+# EVERY trace level including TRACE_FULL (changelog "Security" entry for
+# 0.2.4).  Our pin already enforces that floor (requirements.txt), so a
+# full trace captured here is safe to attach to a public issue.  Treat
+# any trace file produced on an older saprfclib as credential-bearing.
+#
+# When the env var points at a directory, we emit one file per
+# connection named rfc_<pid>_<counter>.trc so concurrent connections
+# don't clobber each other.  When it points at a specific file, every
+# connection appends to that file (RfcTrace itself serialises writes
+# with an internal lock so the file stays parseable).
+try:
+    from saprfclib import RfcTrace as _RfcTrace
+except ImportError:  # saprfclib < 0.1.3 did not expose RfcTrace publicly
+    _RfcTrace = None
+
+_SAPRFCLIB_TRACE_ENV = "SAPMAP_SAPRFCLIB_TRACE"
+_SAPRFCLIB_TRACE_COUNTER = itertools.count(1)
+_SAPRFCLIB_TRACE_LOCK = threading.Lock()
+
+
+def _resolve_saprfclib_trace_path():
+    """Return a per-connection trace file path, or ``""`` when disabled.
+
+    Honors the ``SAPMAP_SAPRFCLIB_TRACE`` env var: a directory → unique
+    file per call, a specific file path → shared.  Logs the resolved
+    path once per directory so the operator can find it.  Any OS error
+    disables tracing silently rather than crashing the connection.
+    """
+    raw = os.environ.get(_SAPRFCLIB_TRACE_ENV, "").strip()
+    if not raw or _RfcTrace is None:
+        return ""
+    try:
+        with _SAPRFCLIB_TRACE_LOCK:
+            if os.path.isdir(raw):
+                n = next(_SAPRFCLIB_TRACE_COUNTER)
+                ts = int(time.time())
+                return os.path.join(
+                    raw, f"rfc_{os.getpid()}_{ts}_{n}.trc")
+            parent = os.path.dirname(raw) or "."
+            if not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            return raw
+    except OSError as err:
+        logger.warning(
+            "saprfclib trace disabled: %s=%r is not usable (%s)",
+            _SAPRFCLIB_TRACE_ENV, raw, err)
+        return ""
 
 # ---------------------------------------------------------------------------
 # Constants — identical numeric values to sap_rfc_ctypes
@@ -272,6 +335,23 @@ class RFCConnection:
                 filtered['wsport'] = int(filtered['wsport'])
             except (ValueError, TypeError):
                 pass
+        # Opt-in wire tracing: when SAPMAP_SAPRFCLIB_TRACE is set and
+        # saprfclib exposes the `trace` kwarg, attach a per-connection
+        # RfcTrace at TRACE_FULL.  0.2.4's redactor covers passwords
+        # (0x0117) and logon tickets (0x0670); nothing else that would
+        # need scrubbing is logged.  Guarded by the kwarg filter so this
+        # is a no-op on a saprfclib that pre-dates the trace API.
+        if 'trace' in _SAPRFCLIB_PARAMS and _RfcTrace is not None:
+            _trace_path = _resolve_saprfclib_trace_path()
+            if _trace_path:
+                try:
+                    filtered['trace'] = _RfcTrace(_trace_path)
+                    logger.info(
+                        "saprfclib trace enabled → %s", _trace_path)
+                except OSError as err:
+                    logger.warning(
+                        "saprfclib trace disabled: could not open %r (%s)",
+                        _trace_path, err)
         try:
             self._conn = _lib.connect(**filtered)
         except _lib.SapRfcError as e:
