@@ -24,19 +24,53 @@ mcp>=1.0,<2         # Model Context Protocol SDK for LLM integration (--mcp)
 # SAPMAP auto-detects it as a fallback when the C SDK is absent; or
 # pass --pure-rfc to force it.  On Python < 3.12 this line is a no-op
 # thanks to the environment marker.
-# >= 0.2.0: carries the multi-frame compressed-table fix (randomstr1ng/
-# saprfclib#44 — large RFC_READ_TABLE returns no longer truncate/poison the
-# connection), a distinct LogonError so rejected logons aren't retried as
-# transient errors (safer for password spraying), and >28KB requests split
-# into gateway frames instead of resetting the connection.  (Still builds on
-# the earlier >= 0.1.5 fixes: strict_params default, >64KB TLV frames.)
-# 0.2.0 is ALSO the minimum release that natively speaks WebSocket RFC —
-# the wshost / wsport / ws_path / ws_tls_verify / ws_proxy_* kwargs needed
-# for PR 2 of the issue-#305 stack (authenticated wsRFC calls) are only
-# forwarded by sap_rfc_pure.py's inspect.signature filter when saprfclib
-# exposes them.  Detection (PR 1 of #305) does not need this pin — the
-# stdlib probe in sap_wsrfc_probe.py is self-contained.
-saprfclib >= 0.2.0 ; python_version >= "3.12"
+# >= 0.2.4 (upstream 2026-12-15): adds native MYSAPSSO2 logon-ticket replay
+# via `connect(..., mysapsso2=ticket)` — the ticket goes in logon record
+# 0x0670 verbatim, no user/password alongside.  Directly relevant to SAPMAP's
+# http_replay_ticket / rfc_replay_ticket pair in sap_ticket_propagate.py, the
+# one place CLAUDE.md flags as still bypassing the _get_connection(node,creds)
+# seam — a future refactor can route a ticket replay through the same seam as
+# every other authenticated RFC primitive once this floor is in place.
+# 0.2.4 also closes a redaction gap in RfcTrace: an RfcTrace(path) at
+# TRACE_FULL on an earlier release wrote the scrambled-but-reversible password
+# of a classic logon (record 0x0117) into the file; redaction now skips it and
+# also zeroes a logon ticket (0x0670).  SAPMAP does not currently enable
+# TRACE_FULL by default, but anyone who did so with saprfclib < 0.2.4 should
+# treat those trace files as credential-bearing.
+# 0.2.3 inherited: natively sends an unset DATS/TIMS as "00000000" / "000000"
+# — matching the reference client — instead of blanks.  Prior releases padded
+# with blanks, which SAP's BAPI_USER_CREATE1 refused with "Invalid date"
+# (msg 00/302); SAPMAP's workaround that sets GLTGV/GLTGB to SAP_DATS_INITIAL/
+# SAP_DATS_FOREVER explicitly (sapmap_exploit.py) still applies defensively
+# but is no longer required on a fresh install.  0.2.3 also fixes a wsRFC bug
+# where a server-edited table (e.g. STFC_STRUCTURE RFCTABLE over WebSocket,
+# kernel 916) was dropped from the result, adds a UserWarning when a
+# WebSocket RFC call falls back to classic RFC (previously silent), and adds
+# ws_tls=False / connect_ws(tls=False) for the `USE_TLS=0` path against an
+# ICM port that serves plain HTTP.
+# Still builds on earlier floors: 0.2.2 (basXML default on + RFC types 33–40),
+# 0.2.1 (EC keys for built-in SNC on P-256/P-384/P-521, working tRFC/qRFC
+# submits, UTCLONG + DATN/TIMN, strict yes/no param validation — a bare
+# `snc_sso="0"` no longer counts as "SNC SSO on"), and 0.2.0 (distinct
+# LogonError so rejected logons aren't retried as transient errors — safer
+# for password spraying, >28 KB requests split into gateway frames rather
+# than resetting the connection, authenticated WebSocket RFC via wshost /
+# wsport / ws_path / ws_tls_verify / ws_proxy_* forwarded by
+# sap_rfc_pure.py's inspect.signature filter for the issue-#305 stack).
+# The >= 0.2.0 floor also inherits the earlier 0.1.7 multi-frame
+# compressed-table fix (randomstr1ng/saprfclib#44 — a large RFC_READ_TABLE
+# reply split across gateway frames no longer truncates and poisons the
+# connection).  On Python < 3.12 this line is a no-op
+# thanks to the environment marker; the stdlib WS-Upgrade probe in
+# sap_wsrfc_probe.py is self-contained and does not need any saprfclib pin.
+#
+# If `pip install -r requirements.txt` refuses 0.2.4 because PyPI has not
+# published the wheel yet (the upstream publish workflow runs the full CI
+# matrix against the v0.2.4 tag before uploading), install from the tag:
+#     pip install --upgrade 'saprfclib @ git+https://github.com/randomstr1ng/saprfclib@v0.2.4'
+# The tag is immutable; the install resolves to the same code the PyPI wheel
+# will carry.
+saprfclib >= 0.2.4 ; python_version >= "3.12"
 
 # --- Optional: Java SecStore offline decryption ---
 # pyjks enables the OFFLINE 3DES decryption path in
