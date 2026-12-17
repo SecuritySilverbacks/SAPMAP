@@ -58,6 +58,14 @@ from saprfclib import (
 # saprfclib maintainer asks for on issue reports (randomstr1ng/
 # saprfclib#135 and others).
 #
+# Classic RFC was traced on every release; WebSocket RFC was NOT until
+# saprfclib 0.2.5 — WsTransport.send_message and recv_message had no
+# RfcTrace hooks, so trace files captured over wsRFC held only the
+# connection header and were essentially empty (I filed this as the
+# second comment to saprfclib#135, and 0.2.5 closes the gap).  Our
+# requirements.txt floor is now >= 0.2.5, so wsRFC traces are useful
+# again.
+#
 # Credential safety: saprfclib >= 0.2.4 redacts the scrambled-logon
 # password (tag 0x0117) and the MYSAPSSO2 logon ticket (tag 0x0670) at
 # EVERY trace level including TRACE_FULL (changelog "Security" entry for
