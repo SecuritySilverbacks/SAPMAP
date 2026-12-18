@@ -33,8 +33,24 @@ from sapmap_rfc import (
 )
 
 
+# Pre-0.2.5 wrapper: opaque LocalProtocolError, no server-side detail.
 _SAMPLE_OPAQUE_ERROR = (
     "WebSocketError: WebSocket send failed: LocalProtocolError")
+
+# saprfclib 0.2.5+ (randomstr1ng/saprfclib#135): send after the peer closed
+# the session now carries the close code and reason verbatim.
+_SAMPLE_025_PEER_CLOSED = (
+    "WebSocketError: WebSocket send failed: the session was already closed "
+    "(WebSocket closed by peer (code 1000) reason='session over'); "
+    "connection state REMOTE_CLOSING")
+
+# saprfclib 0.2.5+: send after the local state left OPEN but no close
+# frame was yet received — the connection state and wsproto's own message
+# are named instead.
+_SAMPLE_025_STATE_ONLY = (
+    "WebSocketError: WebSocket send failed in connection state "
+    "LOCAL_CLOSING: Event CloseConnection cannot be sent in state "
+    "LOCAL_CLOSING.")
 
 
 def _make_node():
@@ -78,6 +94,43 @@ def test_hint_fires_on_the_opaque_marker_string():
     # NOT the whole message.
     assert _WSRFC_LOCAL_PROTOCOL_MARKER in hint
     assert len(hint) > len(_SAMPLE_OPAQUE_ERROR) * 3
+
+
+@pytest.mark.parametrize("raw_error, expected_detail", [
+    pytest.param(
+        _SAMPLE_025_PEER_CLOSED,
+        "code 1000",
+        id="peer-close-with-code-and-reason",
+    ),
+    pytest.param(
+        _SAMPLE_025_STATE_ONLY,
+        "LOCAL_CLOSING",
+        id="state-only-no-close-frame-yet",
+    ),
+])
+def test_hint_fires_on_saprfclib_025_error_shapes(raw_error, expected_detail):
+    """0.2.5+ enriched the opaque LocalProtocolError into two concrete
+    shapes (see randomstr1ng/saprfclib#135).  The hint helper must match
+    both — the ``WebSocket send failed`` prefix is the invariant — AND
+    pass the server's own detail through verbatim via ``Raw:`` so a
+    technical user still sees what the peer said."""
+    node = _make_node()
+    hint = _hint_for_wsrfc_local_protocol_error(
+        node, "DEST_RFC_TCPIP_CREATE", raw_error)
+
+    assert hint, f"hint must fire on 0.2.5 shape: {raw_error!r}"
+    assert expected_detail in hint, (
+        f"server's own detail must survive in the hint; "
+        f"missing {expected_detail!r} from:\n{hint}")
+
+    # Core operator-facing content still appears regardless of shape.
+    hint_lower = hint.lower()
+    assert "S4H" in hint
+    assert "DEST_RFC_TCPIP_CREATE" in hint
+    assert "classic cpic" in hint_lower
+    assert "disable wsrfc" in hint_lower
+    assert "SAPMAP_SAPRFCLIB_TRACE" in hint
+    assert "randomstr1ng/saprfclib#135" in hint
 
 
 def test_create_tcpip_destination_surfaces_hint_on_opaque_error():

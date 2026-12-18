@@ -24,6 +24,28 @@ mcp>=1.0,<2         # Model Context Protocol SDK for LLM integration (--mcp)
 # SAPMAP auto-detects it as a fallback when the C SDK is absent; or
 # pass --pure-rfc to force it.  On Python < 3.12 this line is a no-op
 # thanks to the environment marker.
+# >= 0.2.5 (upstream 2026-12-15): closes BOTH gaps I filed as
+# randomstr1ng/saprfclib#135 (confirmed live on S4H kernel 916 against this
+# release).  (a) A WebSocket send that wsproto refuses because the server
+# closed the session now carries the peer's close code and reason — e.g.
+# "WebSocket send failed: the session was already closed (WebSocket closed
+# by peer (code 1000) reason='session over'); connection state
+# REMOTE_CLOSING".  Previous releases surfaced the opaque wrapper string
+# "WebSocket send failed: LocalProtocolError" with no server-side detail,
+# which forced sapmap_rfc._hint_for_wsrfc_local_protocol_error to exist.
+# (b) RfcTrace now instruments WsTransport: wRFC traces record the RFC
+# payload of every message in both directions through the 0.2.4
+# redaction layer, instead of only the header.  SAPMAP_SAPRFCLIB_TRACE
+# captures of a wsRFC call are now actually useful.
+# Also in 0.2.5: a wRFC session that lost its connection is retired
+# (next call raises with cause instead of being sent into a closed
+# socket, which previously crashed the keepalive thread with
+# LocalProtocolError on ping), connect_timeout now reaches the
+# WebSocket transport (was ignored → unbounded wait by default; timeout
+# now also sets WS read timeout to match classic RFC), close() sends
+# the RFC 6455 code-1000 frame and waits for the server to end the
+# stream (was silent → TCP reset on the server side), and
+# connect_async(trace=...) forwards the trace on all routes.
 # >= 0.2.4 (upstream 2026-12-15): adds native MYSAPSSO2 logon-ticket replay
 # via `connect(..., mysapsso2=ticket)` — the ticket goes in logon record
 # 0x0670 verbatim, no user/password alongside.  Directly relevant to SAPMAP's
@@ -64,13 +86,13 @@ mcp>=1.0,<2         # Model Context Protocol SDK for LLM integration (--mcp)
 # thanks to the environment marker; the stdlib WS-Upgrade probe in
 # sap_wsrfc_probe.py is self-contained and does not need any saprfclib pin.
 #
-# If `pip install -r requirements.txt` refuses 0.2.4 because PyPI has not
+# If `pip install -r requirements.txt` refuses 0.2.5 because PyPI has not
 # published the wheel yet (the upstream publish workflow runs the full CI
-# matrix against the v0.2.4 tag before uploading), install from the tag:
-#     pip install --upgrade 'saprfclib @ git+https://github.com/randomstr1ng/saprfclib@v0.2.4'
+# matrix against the v0.2.5 tag before uploading), install from the tag:
+#     pip install --upgrade 'saprfclib @ git+https://github.com/randomstr1ng/saprfclib@v0.2.5'
 # The tag is immutable; the install resolves to the same code the PyPI wheel
 # will carry.
-saprfclib >= 0.2.4 ; python_version >= "3.12"
+saprfclib >= 0.2.5 ; python_version >= "3.12"
 
 # --- Optional: Java SecStore offline decryption ---
 # pyjks enables the OFFLINE 3DES decryption path in
