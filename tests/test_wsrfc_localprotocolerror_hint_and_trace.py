@@ -28,7 +28,12 @@ import sapmap_rfc
 from sapmap_models import SAPNode, Credentials
 from sapmap_rfc import (
     _hint_for_wsrfc_local_protocol_error,
+    _is_wsrfc_ucon_error,
     _WSRFC_LOCAL_PROTOCOL_MARKER,
+    _WSRFC_PEER_CLOSED_MARKER,
+    _classify_sxpg_create_error_ttl,
+    _SXPG_CREATE_RETRY_TTL_S,
+    _SXPG_CREATE_RETRY_TTL_SHORT_S,
     create_tcpip_destination,
 )
 
@@ -52,6 +57,18 @@ _SAMPLE_025_STATE_ONLY = (
     "LOCAL_CLOSING: Event CloseConnection cannot be sent in state "
     "LOCAL_CLOSING.")
 
+# saprfclib 0.2.5+: UCON rejection — the server tore the WS session
+# with close code 1001 immediately after the rejected FM call.
+_SAMPLE_UCON_1001 = (
+    "WebSocketError: WebSocket closed by peer (code 1001)")
+
+# saprfclib 0.2.5+: standalone peer close code 1000 (normal close),
+# distinct from the "WebSocket send failed: ... (WebSocket closed by
+# peer (code 1000)...)" form in _SAMPLE_025_PEER_CLOSED.
+_SAMPLE_PEER_CLOSE_1000 = (
+    "WebSocketError: WebSocket closed by peer (code 1000) "
+    "reason='session over'")
+
 
 def _make_node():
     return SAPNode(sid="S4H", hostname="s4h.lab", ip="192.168.2.209")
@@ -69,7 +86,6 @@ def test_hint_returns_empty_string_when_pattern_does_not_match():
         "",
         "LogonError: Name or password is incorrect",
         "CommunicationError: connection refused",
-        "WebSocketError: WebSocket closed by peer (code 1000)",  # different shape
     ):
         assert _hint_for_wsrfc_local_protocol_error(
             node, "DEST_RFC_TCPIP_CREATE", msg) == "", f"{msg!r} matched"
@@ -81,19 +97,15 @@ def test_hint_fires_on_the_opaque_marker_string():
         node, "DEST_RFC_TCPIP_CREATE", _SAMPLE_OPAQUE_ERROR)
     assert hint, "hint must be non-empty when the marker matches"
 
-    # Everything an operator needs to act on must appear.
     hint_lower = hint.lower()
     assert "S4H" in hint
     assert "DEST_RFC_TCPIP_CREATE" in hint
     assert "classic cpic" in hint_lower
     assert "disable wsrfc" in hint_lower
-    assert "SAPMAP_SAPRFCLIB_TRACE" in hint
-    assert "randomstr1ng/saprfclib#135" in hint
+    assert "wiki" in hint_lower or "ucon" in hint_lower
 
-    # The raw opaque marker survives embedded (for operator Ctrl-F) but is
-    # NOT the whole message.
     assert _WSRFC_LOCAL_PROTOCOL_MARKER in hint
-    assert len(hint) > len(_SAMPLE_OPAQUE_ERROR) * 3
+    assert len(hint) > len(_SAMPLE_OPAQUE_ERROR) * 2
 
 
 @pytest.mark.parametrize("raw_error, expected_detail", [
@@ -123,14 +135,12 @@ def test_hint_fires_on_saprfclib_025_error_shapes(raw_error, expected_detail):
         f"server's own detail must survive in the hint; "
         f"missing {expected_detail!r} from:\n{hint}")
 
-    # Core operator-facing content still appears regardless of shape.
     hint_lower = hint.lower()
     assert "S4H" in hint
     assert "DEST_RFC_TCPIP_CREATE" in hint
     assert "classic cpic" in hint_lower
     assert "disable wsrfc" in hint_lower
-    assert "SAPMAP_SAPRFCLIB_TRACE" in hint
-    assert "randomstr1ng/saprfclib#135" in hint
+    assert "wiki" in hint_lower or "ucon" in hint_lower
 
 
 def test_create_tcpip_destination_surfaces_hint_on_opaque_error():
@@ -153,10 +163,8 @@ def test_create_tcpip_destination_surfaces_hint_on_opaque_error():
     assert "DEST_RFC_TCPIP_CREATE" in msg
     assert "classic cpic" in msg_lower
     assert "disable wsrfc" in msg_lower
-    # The raw sentinel is NOT what the operator ends up reading in
-    # isolation — it's embedded in the richer hint.
     assert msg != _SAMPLE_OPAQUE_ERROR
-    assert len(msg) > len(_SAMPLE_OPAQUE_ERROR) * 3
+    assert len(msg) > len(_SAMPLE_OPAQUE_ERROR) * 2
 
 
 def test_create_tcpip_destination_keeps_raw_text_for_other_errors():
@@ -175,6 +183,76 @@ def test_create_tcpip_destination_keeps_raw_text_for_other_errors():
 
     assert result["success"] is False
     assert other in result["message"]
+
+
+# ---------------------------------------------------------------------------
+# _is_wsrfc_ucon_error classifier
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    pytest.param(_SAMPLE_OPAQUE_ERROR, True, id="opaque-send-failed"),
+    pytest.param(_SAMPLE_025_PEER_CLOSED, True, id="025-send-failed-with-peer-close"),
+    pytest.param(_SAMPLE_025_STATE_ONLY, True, id="025-state-only"),
+    pytest.param(_SAMPLE_UCON_1001, True, id="ucon-code-1001"),
+    pytest.param(_SAMPLE_PEER_CLOSE_1000, True, id="peer-close-1000"),
+    pytest.param("LogonError: Name or password is incorrect", False, id="logon-error"),
+    pytest.param("CommunicationError: connection refused", False, id="conn-refused"),
+    pytest.param("", False, id="empty"),
+    pytest.param(None, False, id="none"),
+])
+def test_is_wsrfc_ucon_error(text, expected):
+    assert _is_wsrfc_ucon_error(text) is expected
+
+
+# ---------------------------------------------------------------------------
+# Hint fires on standalone peer-close patterns (new for UCON code 1001)
+# ---------------------------------------------------------------------------
+
+def test_hint_fires_on_standalone_peer_close_code_1001():
+    """The UCON code-1001 error must trigger the hint, and the hint
+    must mention UCON since the peer-close pattern is diagnostic."""
+    node = _make_node()
+    hint = _hint_for_wsrfc_local_protocol_error(
+        node, "RFC_READ_TABLE", _SAMPLE_UCON_1001)
+    assert hint, "hint must fire on standalone UCON 1001"
+    hint_lower = hint.lower()
+    assert "ucon" in hint_lower
+    assert "RFC_READ_TABLE" in hint
+    assert "classic cpic" in hint_lower
+    assert "wiki" in hint_lower or "allowlist" in hint_lower
+
+
+def test_hint_fires_on_standalone_peer_close_code_1000():
+    node = _make_node()
+    hint = _hint_for_wsrfc_local_protocol_error(
+        node, "DEST_RFC_TCPIP_CREATE", _SAMPLE_PEER_CLOSE_1000)
+    assert hint, "hint must fire on standalone peer close 1000"
+    assert "DEST_RFC_TCPIP_CREATE" in hint
+
+
+# ---------------------------------------------------------------------------
+# Policy-denial TTL classifies wsRFC errors to full window
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    _SAMPLE_OPAQUE_ERROR,
+    _SAMPLE_025_PEER_CLOSED,
+    _SAMPLE_UCON_1001,
+    _SAMPLE_PEER_CLOSE_1000,
+])
+def test_wsrfc_errors_get_full_ttl(text):
+    """wsRFC UCON errors are policy denials, not transient — they should
+    get the full 300s negative-cache TTL, not the short 15s."""
+    ttl = _classify_sxpg_create_error_ttl(text)
+    assert ttl == _SXPG_CREATE_RETRY_TTL_S, (
+        f"expected full TTL ({_SXPG_CREATE_RETRY_TTL_S}s) for wsRFC "
+        f"error, got {ttl}s")
+
+
+def test_unrelated_error_gets_short_ttl():
+    ttl = _classify_sxpg_create_error_ttl(
+        "CommunicationError: connection refused")
+    assert ttl == _SXPG_CREATE_RETRY_TTL_SHORT_S
 
 
 # ---------------------------------------------------------------------------

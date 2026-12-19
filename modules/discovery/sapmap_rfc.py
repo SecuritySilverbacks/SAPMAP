@@ -7241,7 +7241,12 @@ def read_table(node: SAPNode, table_name: str, fields: list = None,
         detail = format_rfc_exception(e)
         logger.error(f"Table read failed for {table_name}@{node.sid}: {detail}")
         if not quiet:
-            print(f"[-] {node.sid}: Could not read {table_name}: {detail}")
+            if _is_wsrfc_ucon_error(detail):
+                print(f"[*] {node.sid}: {table_name} unavailable "
+                      f"(wsRFC UCON)")
+            else:
+                print(f"[-] {node.sid}: Could not read {table_name}: "
+                      f"{detail}")
 
     return rows
 
@@ -7634,8 +7639,14 @@ def get_client_roles(node: SAPNode, creds: Credentials = None) -> list:
                     })
 
     except Exception as e:
-        logger.debug(f"Client role read failed for {node.sid}: {format_rfc_exception(e)}")
-        print(f"[-] {node.sid}: Could not read client roles: {format_rfc_exception(e)}")
+        _err = format_rfc_exception(e)
+        logger.debug(f"Client role read failed for {node.sid}: {_err}")
+        if _is_wsrfc_ucon_error(_err):
+            print(f"[*] {node.sid}: Client roles unavailable "
+                  f"(wsRFC UCON blocks CNV_MBT_SHELL_GET_CLIENTS / "
+                  f"RFC_READ_TABLE)")
+        else:
+            print(f"[-] {node.sid}: Could not read client roles: {_err}")
 
     return clients
 
@@ -7692,6 +7703,8 @@ _SXPG_POLICY_DENIAL_MARKERS = (
     "sdest e",                  # broader SDEST policy family
     "name or password",         # bad creds — policy, not transport
     "user is locked",
+    "websocket closed by peer", # wsRFC UCON rejection (code 1001)
+    "websocket send failed",    # saprfclib <= 0.2.4 wsRFC UCON
 )
 
 
@@ -7719,13 +7732,21 @@ _SXPG_POLICY_DENIAL_MARKERS = (
 # hint AND the server's own close code and reason embedded verbatim via
 # the raw `exc_text` echo further down.
 _WSRFC_LOCAL_PROTOCOL_MARKER = "WebSocket send failed"
+_WSRFC_PEER_CLOSED_MARKER = "WebSocket closed by peer"
+
+
+def _is_wsrfc_ucon_error(exc_text: str) -> bool:
+    """True when ``exc_text`` looks like a wsRFC UCON rejection."""
+    t = exc_text or ""
+    return (_WSRFC_LOCAL_PROTOCOL_MARKER in t
+            or _WSRFC_PEER_CLOSED_MARKER in t)
 
 
 def _hint_for_wsrfc_local_protocol_error(node, func_name: str,
                                           exc_text: str) -> str:
-    """Return an actionable operator-facing hint for ``LocalProtocolError``.
+    """Return an actionable operator-facing hint for wsRFC UCON errors.
 
-    Returns ``""`` when ``exc_text`` is not the opaque wsRFC pattern —
+    Returns ``""`` when ``exc_text`` is not a wsRFC-related pattern —
     callers keep the original text in that case.  When it does match,
     returns a multi-line string that names:
 
@@ -7745,33 +7766,27 @@ def _hint_for_wsrfc_local_protocol_error(node, func_name: str,
     just makes the raw error text intelligible when that fallback was
     not available.
     """
-    if _WSRFC_LOCAL_PROTOCOL_MARKER not in (exc_text or ""):
+    if not _is_wsrfc_ucon_error(exc_text):
         return ""
     sid = getattr(node, "sid", "?") or "?"
     raw = (exc_text or "").strip()
+    is_ucon_close = _WSRFC_PEER_CLOSED_MARKER in raw
     return (
-        f"{sid}: wsRFC refused {func_name} — saprfclib tried to send on a "
-        f"WebSocket session the server had already closed.\n"
+        f"{sid}: wsRFC{' UCON' if is_ucon_close else ''} refused "
+        f"{func_name} — the server closed the WebSocket session "
+        f"{'(UCON scenario rejects this FM)' if is_ucon_close else '(peer closed before reply)'}.\n"
         f"  Raw: {raw}\n"
-        f"  (saprfclib <= 0.2.4 surfaced this as the opaque "
-        f"'WebSocket send failed: LocalProtocolError' with no server-side "
-        f"detail; 0.2.5+ now names the peer's close code and reason, see "
-        f"upstream randomstr1ng/saprfclib#135.)\n"
         f"  Classic CPIC on the 33NN gateway accepts the same call on "
         f"every box tested so far.  Operator remedies, pick one:\n"
-        f"  (a) Switch the method to 'SXPG (via any SAP user)' — the "
+        f"  (a) Add {func_name} to the UCON WebSocket-RFC scenario "
+        f"allowlist — see https://github.com/SecuritySilverbacks/"
+        f"SAPMAP/wiki/WebSocket-RFC#operator-prerequisites\n"
+        f"  (b) Switch the method to 'SXPG (via any SAP user)' — the "
         f"per-call dispatcher tries wsRFC first and automatically falls "
         f"back to classic CPIC when wsRFC refuses the FM.\n"
-        f"  (b) Right-click the node &rarr; 'Disable wsRFC for this "
+        f"  (c) Right-click the node → 'Disable wsRFC for this "
         f"host' to pin every call on classic CPIC (REST: POST "
-        f"/api/node/{sid}/set_wsrfc_override with wsrfc_disabled=true).\n"
-        f"  (c) If you want to help pin the root cause upstream, set "
-        f"SAPMAP_SAPRFCLIB_TRACE=/some/path to capture a saprfclib wire "
-        f"trace of the next attempt and attach it to issue #135 — "
-        f"0.2.5 instruments WsTransport so the trace now records the "
-        f"RFC payload of every wRFC message (was header-only before), "
-        f"and 0.2.4 redaction covers passwords (0x0117) and logon "
-        f"tickets (0x0670)."
+        f"/api/node/{sid}/set_wsrfc_override with wsrfc_disabled=true)."
     )
 
 
