@@ -1446,7 +1446,7 @@ body {
       <div class="ctx-item" data-action="check_cve_6287">&#128270; CVE-2020-6287 — Check RECON</div>
       <div class="ctx-item" data-action="check_cve_22536">&#128270; CVE-2022-22536 — Check ICMAD smuggle</div>
       <div class="ctx-item" data-action="wd_rediscover">&#128260; Rediscover WD topology (cache + backends)</div>
-      <div class="ctx-item" data-action="check_linux_lpe">&#128275; Check Linux Root LPE (Copy Fail / pedit-COW / Dirty Frag)</div>
+      <div class="ctx-item" data-action="check_linux_lpe">&#128275; Check Linux Root LPE (Copy Fail / pedit-COW / DirtyWrap / Dirty Frag)</div>
       <div class="ctx-item" data-action="check_windows_lpe">&#128274; Check Windows SYSTEM LPE (auto: EfsPotato / GodPotato / MiniPlasma)</div>
       <div class="ctx-item" data-action="retrieve_rfcs">&#128225; Retrieve RFC Connections</div>
       <div class="ctx-item" data-action="read_java_destinations">&#128225; Read Java JCo Destinations</div>
@@ -5978,9 +5978,9 @@ function updateMap() {
            + ` — excluded from further automated contact.</title></text>`;
     }
     // Root badge — shown when ANY of the Linux LPE techniques
-    // (Copy Fail / pedit-COW / Dirty Frag) has obtained root.
+    // (Copy Fail / pedit-COW / DirtyWrap / Dirty Frag) has obtained root.
     if (n.copyfail_root_obtained || n.dirtyfrag_root_obtained
-        || n.peditcow_root_obtained) {
+        || n.peditcow_root_obtained || n.dirtywrap_root_obtained) {
       html += `<text x="${x+BOX_W-30}" y="${y-2}" font-size="22" fill="#e6edf3"`
            + ` stroke="#0d1117" stroke-width="2.5" paint-order="stroke"`
            + ` text-anchor="middle" dominant-baseline="middle"`
@@ -7319,7 +7319,7 @@ function getSuggestedActions(n, sid) {
     return (c.tested && (c.logon_successful || c.sapxpg_remote_works))
         || !!c.secstore_password;
   });
-  const linuxLpeViable = !isWin && (n.copyfail_vulnerable || n.dirtyfrag_vulnerable || n.peditcow_vulnerable);
+  const linuxLpeViable = !isWin && (n.copyfail_vulnerable || n.dirtyfrag_vulnerable || n.peditcow_vulnerable || n.dirtywrap_vulnerable);
   const winLpeViable = isWin && (n.miniplasma_vulnerable || n.godpotato_vulnerable || n.efspotato_vulnerable);
   const hasOsExec = hasGw || hasCve31324 || hasCve42884 || created.length > 0;
 
@@ -7842,21 +7842,23 @@ function showCtxMenu(e, sid) {
     'ssh_harvest':      !isWindows && (hasGwVuln || hasCve31324 || hasCreatedUsers),
     'ssh_harvest_root': !isWindows && (hasGwVuln || hasCve31324 || hasCreatedUsers)
                           && !!(n && (n.copyfail_root_obtained || n.dirtyfrag_root_obtained
-                                       || n.peditcow_root_obtained
+                                       || n.peditcow_root_obtained || n.dirtywrap_root_obtained
                                        || n.copyfail_vulnerable || n.dirtyfrag_vulnerable
-                                       || n.peditcow_vulnerable)),
+                                       || n.peditcow_vulnerable || n.dirtywrap_vulnerable)),
     'ssh_test_keys':    !isWindows && (hasGwVuln || hasCve31324 || hasCreatedUsers),
     'harvest_scc':          hasGwVuln || hasCve31324 || hasCreatedUsers,
     // LPE-escalating SCC hash dump — needs OS-exec channel AND a
-    // viable Linux LPE (copyfail / peditcow / dirtyfrag).  Windows
-    // targets are disabled because all three techniques are Linux-only.
+    // viable Linux LPE (copyfail / peditcow / dirtywrap / dirtyfrag).
+    // Windows targets are disabled because all four techniques are
+    // Linux-only.
     'harvest_scc_hashes_via_lpe': !isWindows
         && (hasGwVuln || hasCve31324 || hasCreatedUsers)
         && (!!n && (n.copyfail_vulnerable || n.dirtyfrag_vulnerable
-                      || n.peditcow_vulnerable
+                      || n.peditcow_vulnerable || n.dirtywrap_vulnerable
                       || n.copyfail_root_obtained
                       || n.dirtyfrag_root_obtained
-                      || n.peditcow_root_obtained)),
+                      || n.peditcow_root_obtained
+                      || n.dirtywrap_root_obtained)),
     'harvest_scc_mappings': hasGwVuln || hasCve31324 || hasCreatedUsers,
     'harvest_scc_ssfs':     hasGwVuln || hasCve31324 || hasCreatedUsers,
     'scc_via_sap_set_credentials':  true,
@@ -10169,19 +10171,25 @@ async function ctxAction(action) {
       //   pedit-COW (CVE-2026-46331) — deterministic single-shot,
       //     ~700 KB vendored static binary. Needs userns enabled
       //     (frequently disabled on hardened RHEL prod SAP).
+      //   DirtyWrap (CVE-2026-145930) — deterministic single-shot,
+      //     widest coverage (every v4.20+ kernel through v7.4-rc5 +
+      //     RHEL 8.10 / RHEL 9.9 backports). Detection-only until
+      //     _dirtywrap_blob.py is vendored.
       //   Dirty Frag — race-based fallback, vendored ~7,000-chunk
-      //     binary. Use when neither of the above works.
+      //     binary. Use when none of the above works.
       const choice = (prompt(
             'Pick the Linux LPE technique for ' + sid + ':\n\n'
             + '  copyfail  = Copy Fail (CVE-2026-31431) — pure Python, fast,\n'
             + '              no binary on disk. Recommended default.\n'
             + '  peditcow  = pedit-COW (CVE-2026-46331) — deterministic,\n'
             + '              ~700 KB blob. Needs userns enabled.\n'
+            + '  dirtywrap = DirtyWrap (CVE-2026-145930) — deterministic,\n'
+            + '              widest coverage (v4.20+ incl. RHEL 8/9 backports).\n'
             + '  dirtyfrag = Dirty Frag (no CVE) — vendored ~7,000-chunk\n'
             + '              binary. Race-based fallback.\n\n'
-            + 'Enter one of: copyfail / peditcow / dirtyfrag',
+            + 'Enter one of: copyfail / peditcow / dirtywrap / dirtyfrag',
             'copyfail') || '').trim().toLowerCase();
-      if (!['copyfail', 'peditcow', 'dirtyfrag'].includes(choice)) {
+      if (!['copyfail', 'peditcow', 'dirtyfrag', 'dirtywrap'].includes(choice)) {
         showToast('Cancelled — unknown method ' + JSON.stringify(choice), 'warning');
         break;
       }
@@ -11482,14 +11490,16 @@ async function ctxAction(action) {
       const lpeReady = nh && (nh.copyfail_vulnerable
                                 || nh.dirtyfrag_vulnerable
                                 || nh.peditcow_vulnerable
+                                || nh.dirtywrap_vulnerable
                                 || nh.copyfail_root_obtained
                                 || nh.dirtyfrag_root_obtained
-                                || nh.peditcow_root_obtained);
+                                || nh.peditcow_root_obtained
+                                || nh.dirtywrap_root_obtained);
       if (!lpeReady) {
         alert('Linux LPE is not flagged viable on ' + sid + '.\n\n'
               + 'Run "Check Linux Root LPE" first — Copy Fail, '
-              + 'pedit-COW, or Dirty Frag must report a usable '
-              + 'technique before the escalating harvest can proceed.');
+              + 'pedit-COW, DirtyWrap, or Dirty Frag must report a '
+              + 'usable technique before the escalating harvest can proceed.');
         break;
       }
       if (!confirm('Escalate to root on ' + sid + ' via Linux LPE '
@@ -19093,14 +19103,15 @@ function showTerminalModal(sid) {
        '🔥 NT AUTHORITY\\SYSTEM (via Windows LPE)',
        !hasWinLpe);
   // root via Linux LPE — Linux mirror of winlpe_system.  Gated on
-  // Copy Fail / pedit-COW / Dirty Frag being viable (operator must
-  // have run Check Linux Root LPE first).  The two LPE families are
-  // mutually exclusive in practice (a host is Linux OR Windows);
-  // both options stay in the dropdown so the dropdown's structure
-  // is OS-independent.
+  // Copy Fail / pedit-COW / DirtyWrap / Dirty Frag being viable
+  // (operator must have run Check Linux Root LPE first).  The two
+  // LPE families are mutually exclusive in practice (a host is
+  // Linux OR Windows); both options stay in the dropdown so the
+  // dropdown's structure is OS-independent.
   const hasLinuxLpe = n && (n.copyfail_vulnerable
                               || n.dirtyfrag_vulnerable
-                              || n.peditcow_vulnerable);
+                              || n.peditcow_vulnerable
+                              || n.dirtywrap_vulnerable);
   addT('linuxlpe_root',
        '🔥 root (via Linux LPE)',
        !hasLinuxLpe);
@@ -20539,7 +20550,8 @@ async function showShellModal(sid) {
   // the python3 socket trick survives the wrapper script exit).
   const hasLinuxLpeS = n && (n.copyfail_vulnerable
                                || n.dirtyfrag_vulnerable
-                               || n.peditcow_vulnerable);
+                               || n.peditcow_vulnerable
+                               || n.dirtywrap_vulnerable);
   addS('linuxlpe_root',
        '🔥 root (via Linux LPE)',
        !hasLinuxLpeS);

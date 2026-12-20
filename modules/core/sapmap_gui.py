@@ -11263,6 +11263,15 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     f"{df.get('arch', '?')}. {df.get('reason', '')}",
                     ref="lpe.dirtyfrag.check", meta=df,
                     attack_capability="lpe.dirtyfrag")
+                dw = res.get("dirtywrap") or {}
+                sapmap_findings.emit_finding(
+                    "HIGH" if dw.get("vulnerable") else "INFO", sid,
+                    f"CVE-2026-145930 — DirtyWrap: "
+                    f"{'VULNERABLE' if dw.get('vulnerable') else 'not vulnerable'}"
+                    f" — kernel {dw.get('kernel', '?')} arch "
+                    f"{dw.get('arch', '?')}. {dw.get('reason', '')}",
+                    ref="lpe.dirtywrap.check", meta=dw,
+                    attack_capability="lpe.dirtywrap")
                 if method:
                     sapmap_findings.emit_finding(
                         "INFO", sid,
@@ -11406,7 +11415,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
         data = request.json or {}
         command = data.get("command", "id")
         chosen_method = (data.get("method") or "").strip().lower() or None
-        if chosen_method and chosen_method not in ("copyfail", "peditcow", "dirtyfrag"):
+        if chosen_method and chosen_method not in (
+                "copyfail", "peditcow", "dirtyfrag", "dirtywrap"):
             return json.dumps({"error": f"Unknown LPE method "
                                           f"{chosen_method!r}"})
 
