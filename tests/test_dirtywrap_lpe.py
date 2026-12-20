@@ -640,12 +640,51 @@ class TestExploitModule:
         import _dirtywrap_exploit as m
         compile(m.DIRTYWRAP_SOURCE, "_dirtywrap_exploit.py", "exec")
 
-    def test_source_declares_shellcode_of_exactly_34_bytes(self):
-        """Design budget is 34 B overwrite of /bin/su's _start; any
-        other length means the shellcode was edited to break the
-        exploit's assumptions."""
+    def test_source_module_level_assertions_pass(self):
+        """The exploit's module body runs its own ``assert`` lines on
+        import (shellcode-length sanity, etc.).  Exec the source as a
+        fresh module in a namespace with ``__name__ != '__main__'`` so
+        main() does NOT run but every top-level statement does.  Any
+        ``AssertionError`` here would also fire on the target the first
+        time python3 imports the file — catching it in CI beats
+        reproducing it from a SAPXPG stderr tail."""
         import _dirtywrap_exploit as m
-        assert "SHELLCODE_LEN = 34" in m.DIRTYWRAP_SOURCE
+        code = compile(m.DIRTYWRAP_SOURCE, "_dirtywrap_exploit.py", "exec")
+        ns = {"__name__": "_dirtywrap_exploit_test_namespace"}
+        exec(code, ns)
+        # Sanity: the namespace holds the expected top-level names.
+        for name in ("SHELLCODE", "SHELLCODE_LEN", "SU_PATH"):
+            assert name in ns, f"exec'd namespace is missing {name!r}"
+        assert len(ns["SHELLCODE"]) == ns["SHELLCODE_LEN"]
+
+    def test_source_declares_shellcode_length_matches_actual_bytes(self):
+        """The declared SHELLCODE_LEN must equal the number of bytes
+        in the hex-decoded SHELLCODE blob — otherwise the exploit
+        trips its own assertion at import time on the target and never
+        reaches the kTLS primitive (observed on s4hanadev lab run
+        when the two values diverged).
+
+        This is a size invariant, not a size pin: the exact byte count
+        depends on whichever shellcode variant the clean-room notes
+        reference, so we check consistency rather than hardcode a
+        number.  Whenever the shellcode changes, both constants must
+        move together."""
+        import re as _re
+        import _dirtywrap_exploit as m
+        src = m.DIRTYWRAP_SOURCE
+        mo_hex = _re.search(
+            r"SHELLCODE = bytes\.fromhex\(\s*((?:\"[0-9a-f]+\"\s*)+)\)", src)
+        assert mo_hex, "SHELLCODE bytes.fromhex(...) block not found"
+        hex_str = "".join(_re.findall(r'"([0-9a-f]+)"', mo_hex.group(1)))
+        assert len(hex_str) % 2 == 0, "SHELLCODE hex has odd nibble count"
+        actual_bytes = len(hex_str) // 2
+        mo_len = _re.search(r"SHELLCODE_LEN\s*=\s*(\d+)", src)
+        assert mo_len, "SHELLCODE_LEN declaration not found"
+        declared = int(mo_len.group(1))
+        assert actual_bytes == declared, (
+            f"SHELLCODE_LEN={declared} but bytes.fromhex yields "
+            f"{actual_bytes} bytes — they must agree or the "
+            f"exploit's own assertion trips on target")
 
     def test_source_cites_cleanroom_sources(self):
         """The exploit MUST carry its clean-room attribution in-source
@@ -825,3 +864,142 @@ def test_run_linux_lpe_dispatches_to_dirtywrap():
     assert out["ok"] is True
     assert out["method"] == "dirtywrap"
     assert n.dirtywrap_root_obtained is True
+
+
+# ===========================================================================
+# Progress plumbing through run_as_root
+# ===========================================================================
+
+class TestProgressPlumbing:
+    """DirtyWrap's run_as_root accepts a progress_cb that must fire at
+    each pipeline stage so the GUI's activeTasks label actually
+    changes during the ~130-SAPXPG-call upload instead of sitting
+    frozen on the initial 'delivering exploit script' line for 1-2
+    minutes (observed on s4hanadev feedback 2026-12-20)."""
+
+    def test_progress_cb_receives_upload_and_stage_messages(self):
+        from sapmap_dirtywrap import run_as_root
+        messages = []
+
+        def _rec(node, prog, params, long_params="", creds=None,
+                 prefer="", soap_route=None, wsrfc_route=None):
+            if prog == "base64":
+                import base64 as _b64
+                return {"output": [_b64.b64encode(b"ok").decode()],
+                        "success": True}
+            return {"output": [""], "success": True}
+
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            run_as_root(_node(), "id",
+                        progress_cb=lambda m: messages.append(m))
+
+        # We must hear SOMETHING during delivery, something firing the
+        # exploit, and something reading back.  Order isn't rigid, but
+        # presence is.
+        joined = " | ".join(messages).lower()
+        assert messages, "progress_cb received no messages at all"
+        # At least one upload chunk progress line (chunk uploader
+        # fires at 5% steps).
+        assert any("uploading exploit chunk" in m.lower() for m in messages)
+        # The firing stage.
+        assert "firing exploit" in joined
+        # The result read-back stage.
+        assert "reading result" in joined
+
+    def test_progress_cb_none_is_tolerated(self):
+        """A legacy caller that still passes progress_cb=None must not
+        break — the runner's internal forwarder is guarded for that."""
+        from sapmap_dirtywrap import run_as_root
+
+        def _rec(node, prog, params, long_params="", creds=None,
+                 prefer="", soap_route=None, wsrfc_route=None):
+            if prog == "base64":
+                import base64 as _b64
+                return {"output": [_b64.b64encode(b"ok").decode()],
+                        "success": True}
+            return {"output": [""], "success": True}
+
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            out = run_as_root(_node(), "id", progress_cb=None)
+        assert out["ok"] is True
+
+    def test_progress_cb_callback_exception_does_not_abort_run(self):
+        """A GUI callback that raises (e.g. because _task_update hit
+        a race on task_end) must not abort the whole exploit — the
+        runner wraps every _progress call in try/except."""
+        from sapmap_dirtywrap import run_as_root
+
+        def _rec(node, prog, params, long_params="", creds=None,
+                 prefer="", soap_route=None, wsrfc_route=None):
+            if prog == "base64":
+                import base64 as _b64
+                return {"output": [_b64.b64encode(b"ok").decode()],
+                        "success": True}
+            return {"output": [""], "success": True}
+
+        def _bad(_msg):
+            raise RuntimeError("deliberate test failure")
+
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            out = run_as_root(_node(), "id", progress_cb=_bad)
+        assert out["ok"] is True
+
+
+# ===========================================================================
+# GUI picker + GUI-route plumbing
+# ===========================================================================
+
+class TestGuiPickerAndRouteWiring:
+    """Pin the three operator-UX invariants we fixed:
+
+      1. The HTML has a `pickLinuxLpeMethod(sid)` helper.
+      2. The ctx-menu `exploit_linux_lpe` action calls that helper
+         instead of a free-text prompt().
+      3. The GUI route for exploit_linux_lpe forwards progress to
+         _task_update (so the operator sees the chunked-upload
+         progress in the activeTasks map).
+    """
+
+    def test_html_exposes_picker_helper(self):
+        import sapmap_html
+        src = sapmap_html.get_html()
+        assert "function pickLinuxLpeMethod(" in src, (
+            "pickLinuxLpeMethod helper missing — operator will fall "
+            "back to the old free-text prompt()")
+
+    def test_html_action_calls_picker_not_text_prompt(self):
+        import sapmap_html
+        src = sapmap_html.get_html()
+        assert "const method = await pickLinuxLpeMethod(sid);" in src, (
+            "exploit_linux_lpe action is no longer wired to the "
+            "dropdown picker")
+        # And the old free-text prompt line is removed.
+        assert "Enter one of: copyfail / peditcow" not in src, (
+            "stale free-text method prompt is still present")
+
+    def test_html_picker_lists_all_four_methods(self):
+        import sapmap_html
+        src = sapmap_html.get_html()
+        # The picker defines options for each of the four methods.
+        for v in ("copyfail", "peditcow", "dirtywrap", "dirtyfrag"):
+            assert f"value: '{v}'" in src, (
+                f"picker is missing option {v!r}")
+
+    def test_gui_route_forwards_progress_cb(self):
+        """The exploit_linux_lpe route must call run_linux_lpe with a
+        progress_cb that routes into _task_update — otherwise the
+        operator sees the task label frozen on 'running: id'."""
+        import re as _re
+        with open("modules/core/sapmap_gui.py") as fh:
+            src = fh.read()
+        # Find the run_linux_lpe call in the Linux-LPE route.
+        mo = _re.search(
+            r"from sapmap_lpe_auto import run_linux_lpe\s*\n"
+            r"\s*res = run_linux_lpe\(([^)]*)\)",
+            src)
+        assert mo, "could not locate run_linux_lpe call in sapmap_gui.py"
+        args = mo.group(1)
+        assert "progress_cb=" in args, (
+            "Linux-LPE route does not forward progress_cb — the "
+            "operator will see the task label frozen during the "
+            "~130-SAPXPG-call DirtyWrap upload")

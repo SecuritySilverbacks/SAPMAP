@@ -10165,35 +10165,22 @@ async function ctxAction(action) {
       showToast('Linux LPE check started — probing Copy Fail, pedit-COW, and Dirty Frag', 'info');
       break;
     case 'exploit_linux_lpe': {
-      // Operator picks technique explicitly. Three options:
-      //   Copy Fail — pure Python (no on-disk binary), fast, ~1 RFC call,
-      //     covers most modern kernels. Recommended default.
-      //   pedit-COW (CVE-2026-46331) — deterministic single-shot,
-      //     ~700 KB vendored static binary. Needs userns enabled
-      //     (frequently disabled on hardened RHEL prod SAP).
-      //   DirtyWrap (CVE-2026-145930) — deterministic single-shot,
-      //     widest coverage (every v4.20+ kernel through v7.4-rc5 +
-      //     RHEL 8.10 / RHEL 9.9 backports). Detection-only until
-      //     _dirtywrap_blob.py is vendored.
-      //   Dirty Frag — race-based fallback, vendored ~7,000-chunk
-      //     binary. Use when none of the above works.
-      const choice = (prompt(
-            'Pick the Linux LPE technique for ' + sid + ':\n\n'
-            + '  copyfail  = Copy Fail (CVE-2026-31431) — pure Python, fast,\n'
-            + '              no binary on disk. Recommended default.\n'
-            + '  peditcow  = pedit-COW (CVE-2026-46331) — deterministic,\n'
-            + '              ~700 KB blob. Needs userns enabled.\n'
-            + '  dirtywrap = DirtyWrap (CVE-2026-145930) — deterministic,\n'
-            + '              widest coverage (v4.20+ incl. RHEL 8/9 backports).\n'
-            + '  dirtyfrag = Dirty Frag (no CVE) — vendored ~7,000-chunk\n'
-            + '              binary. Race-based fallback.\n\n'
-            + 'Enter one of: copyfail / peditcow / dirtywrap / dirtyfrag',
-            'copyfail') || '').trim().toLowerCase();
-      if (!['copyfail', 'peditcow', 'dirtyfrag', 'dirtywrap'].includes(choice)) {
-        showToast('Cancelled — unknown method ' + JSON.stringify(choice), 'warning');
-        break;
-      }
-      const method = choice;
+      // Operator picks technique explicitly from a dropdown — the
+      // prior free-text prompt() accepted any string and routed
+      // typos / invalid methods back to a "Cancelled — unknown
+      // method" toast, which was a terrible first-run UX (observed
+      // on s4hanadev feedback 2026-12-20).
+      //
+      // Options surface the same four methods the backend accepts
+      // (sapmap_gui.py validates against the exact same list):
+      //   copyfail  — Copy Fail (CVE-2026-31431) pure-Python, fast.
+      //   peditcow  — pedit-COW (CVE-2026-46331) deterministic, needs
+      //               unprivileged userns (often off on hardened prod).
+      //   dirtywrap — DirtyWrap (CVE-2026-145930) deterministic,
+      //               widest coverage (v4.20+ incl. RHEL 8/9 backports).
+      //   dirtyfrag — Dirty Frag (no CVE) race-based fallback.
+      const method = await pickLinuxLpeMethod(sid);
+      if (!method) break;  // user hit Cancel or closed the modal
       const cmd = prompt(
             'Command to run as root on ' + sid
             + ' (via ' + method + '):', 'id');
@@ -18413,6 +18400,127 @@ async function saveSetGwSourceIp() {
 }
 
 function closeModal(id) { document.getElementById(id).classList.remove('visible'); }
+
+// Operator-facing picker for the four Linux LPE techniques.  Returns
+// one of 'copyfail' | 'peditcow' | 'dirtywrap' | 'dirtyfrag', or
+// null if the operator cancelled (Esc, backdrop click, Cancel
+// button).  The returned value is constrained to the four strings
+// the GUI backend's exploit_linux_lpe route validates against —
+// the prior free-text prompt() shipped typos straight to a "Cancelled
+// — unknown method" toast which read as a bug.
+function pickLinuxLpeMethod(sid) {
+  return new Promise((resolve) => {
+    // Clean up any stale picker so a double-trigger can't stack two.
+    const stale = document.getElementById('lpe-picker-overlay');
+    if (stale) stale.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'lpe-picker-overlay';
+    overlay.className = 'modal-overlay';
+    overlay.style.cssText =
+      'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:9999;' +
+      'display:flex;align-items:center;justify-content:center';
+    const options = [
+      {
+        value: 'copyfail',
+        label: 'Copy Fail (CVE-2026-31431)',
+        detail: 'Pure Python, fast, no binary on disk. Recommended default.',
+      },
+      {
+        value: 'peditcow',
+        label: 'pedit-COW (CVE-2026-46331)',
+        detail: '~700 KB vendored blob. Deterministic single-shot. '
+              + 'Needs unprivileged user namespaces enabled (often disabled '
+              + 'on hardened RHEL prod).',
+      },
+      {
+        value: 'dirtywrap',
+        label: 'DirtyWrap (CVE-2026-145930)',
+        detail: 'Deterministic single-shot, widest coverage (every kernel '
+              + 'v4.20 through v7.4-rc5 plus RHEL 8.10 / RHEL 9.9 backports). '
+              + '~16 KB Python exploit, ~130 SAPXPG calls to deliver.',
+      },
+      {
+        value: 'dirtyfrag',
+        label: 'Dirty Frag (no CVE)',
+        detail: 'Race-based fallback. ~7,000-chunk vendored binary. '
+              + 'Slowest to deliver; only use when the deterministic '
+              + 'methods above all report "not viable".',
+      },
+    ];
+    const optHtml = options.map((o, i) => (
+      '<option value="' + escHtml(o.value) + '"' +
+      (i === 0 ? ' selected' : '') + '>' + escHtml(o.label) + '</option>'
+    )).join('');
+    const detailMap = Object.fromEntries(
+      options.map(o => [o.value, o.detail]));
+    overlay.innerHTML =
+      '<div class="modal" style="max-width:560px;width:95vw;' +
+      'background:#161b22;border:1px solid #30363d;border-radius:8px;' +
+      'padding:16px 20px;color:#c9d1d9">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+          '<h3 style="margin:0;color:#f0883e">&#128275; Pick Linux LPE technique</h3>' +
+          '<button id="lpe-picker-x" style="background:transparent;border:0;' +
+            'color:#c9d1d9;font-size:22px;cursor:pointer" title="Cancel">&times;</button>' +
+        '</div>' +
+        '<div style="font-size:12px;color:#8b949e;margin-bottom:12px;line-height:1.5">' +
+          'Target: <code>' + escHtml(sid) + '</code>. ' +
+          'Each technique temporarily overwrites <code>/usr/bin/su</code> in ' +
+          'the kernel page cache. Non-persistent (lost on reboot or ' +
+          '<code>echo 3 &gt; /proc/sys/vm/drop_caches</code>).' +
+        '</div>' +
+        '<div class="form-row" style="display:flex;flex-direction:column;gap:4px;margin-bottom:10px">' +
+          '<label style="font-size:11px;color:#8b949e">Technique</label>' +
+          '<select id="lpe-picker-select" style="padding:6px;background:#0d1117;' +
+            'color:#e6edf3;border:1px solid #30363d;border-radius:4px;' +
+            'font-family:monospace;font-size:12px">' + optHtml + '</select>' +
+        '</div>' +
+        '<div id="lpe-picker-detail" style="padding:10px;background:#0d1117;' +
+          'border:1px solid #30363d;border-radius:4px;font-size:11px;' +
+          'color:#8b949e;line-height:1.5;min-height:60px;margin-bottom:12px"></div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+          '<button id="lpe-picker-cancel" style="background:transparent;color:#c9d1d9;' +
+            'border:1px solid #30363d;padding:6px 14px;border-radius:4px;cursor:pointer">Cancel</button>' +
+          '<button id="lpe-picker-ok" style="background:#1f6feb;color:#fff;' +
+            'border:0;padding:6px 14px;border-radius:4px;cursor:pointer">Continue</button>' +
+        '</div>' +
+      '</div>';
+
+    let settled = false;
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      resolve(value);
+    }
+    function onKey(ev) {
+      if (ev.key === 'Escape') finish(null);
+      else if (ev.key === 'Enter') {
+        const sel = overlay.querySelector('#lpe-picker-select');
+        finish(sel ? sel.value : null);
+      }
+    }
+
+    document.body.appendChild(overlay);
+    const sel = overlay.querySelector('#lpe-picker-select');
+    const detail = overlay.querySelector('#lpe-picker-detail');
+    function refreshDetail() { detail.textContent = detailMap[sel.value] || ''; }
+    sel.addEventListener('change', refreshDetail);
+    refreshDetail();
+    overlay.querySelector('#lpe-picker-ok').addEventListener('click',
+      () => finish(sel.value));
+    overlay.querySelector('#lpe-picker-cancel').addEventListener('click',
+      () => finish(null));
+    overlay.querySelector('#lpe-picker-x').addEventListener('click',
+      () => finish(null));
+    overlay.addEventListener('click', (ev) => {
+      if (ev.target === overlay) finish(null);
+    });
+    document.addEventListener('keydown', onKey);
+    sel.focus();
+  });
+}
+
 function openLegend() {
   // Show the full map-legend modal.  Closes on backdrop click,
   // ESC key, or the Close button — same UX as every other modal.
