@@ -608,6 +608,203 @@ class TestAutoPicker:
         assert n.dirtywrap_kernel == "5.14.0-el9"
 
 
+# ===========================================================================
+# Vendored exploit module — shape + wire-up smoke tests
+# ===========================================================================
+#
+# We cannot run the exploit itself offline (needs a vulnerable Linux
+# kernel + /bin/su + x86_64), so these tests just confirm the module
+# is shaped correctly, the embedded Python source compiles, and the
+# probe + runner pick it up.  End-to-end verification is the on-box
+# chunk-2 work described in PR #348.
+
+
+class TestExploitModule:
+
+    def test_module_importable(self):
+        import _dirtywrap_exploit as m
+        assert hasattr(m, "DIRTYWRAP_SOURCE")
+        assert hasattr(m, "DIRTYWRAP_SHA256")
+        assert hasattr(m, "DIRTYWRAP_SIZE")
+
+    def test_source_is_nonempty_string(self):
+        import _dirtywrap_exploit as m
+        assert isinstance(m.DIRTYWRAP_SOURCE, str)
+        assert len(m.DIRTYWRAP_SOURCE) > 1024, \
+            "exploit source suspiciously short — something is wrong"
+
+    def test_source_compiles_as_python(self):
+        """The embedded source must parse as valid Python 3 — otherwise
+        it'll die on target with a SyntaxError that's hard to diagnose
+        from SAPXPG output."""
+        import _dirtywrap_exploit as m
+        compile(m.DIRTYWRAP_SOURCE, "_dirtywrap_exploit.py", "exec")
+
+    def test_source_declares_shellcode_of_exactly_34_bytes(self):
+        """Design budget is 34 B overwrite of /bin/su's _start; any
+        other length means the shellcode was edited to break the
+        exploit's assumptions."""
+        import _dirtywrap_exploit as m
+        assert "SHELLCODE_LEN = 34" in m.DIRTYWRAP_SOURCE
+
+    def test_source_cites_cleanroom_sources(self):
+        """The exploit MUST carry its clean-room attribution in-source
+        so a reviewer who only sees the delivered file on disk can
+        trace every design decision to a public source."""
+        import _dirtywrap_exploit as m
+        for cite in ("shell-storm", "80a141905909", "linux/tls.h",
+                     "zbt", "xi4oyu"):
+            assert cite in m.DIRTYWRAP_SOURCE, \
+                f"missing clean-room citation for {cite!r}"
+
+    def test_source_does_not_import_upstream_poc(self):
+        """A clean-room implementation MUST NOT import from
+        agusnicco/DirtyWrap.  Disclaimers in prose are fine — the
+        checks here specifically target code-level imports or URL
+        references at line start."""
+        import _dirtywrap_exploit as m
+        src = m.DIRTYWRAP_SOURCE
+        # Only flag line-start import / from statements (code), not
+        # prose mentions in docstrings or comments.
+        for line in src.splitlines():
+            stripped = line.lstrip()
+            assert not stripped.startswith("from agusnicco"), \
+                f"clean-room boundary breach — code-level `from agusnicco` import: {line!r}"
+            assert not stripped.startswith("import agusnicco"), \
+                f"clean-room boundary breach — code-level `import agusnicco`: {line!r}"
+        # URL to a specific file in the upstream repo would suggest
+        # a copy-paste; disclaimers to the repo root are allowed.
+        assert "agusnicco/DirtyWrap/blob/" not in src, \
+            "clean-room boundary breach — direct link to upstream file"
+        assert "raw.githubusercontent.com/agusnicco/DirtyWrap" not in src, \
+            "clean-room boundary breach — raw-content link to upstream file"
+
+    def test_sha256_matches_source(self):
+        import _dirtywrap_exploit as m
+        import hashlib
+        expected = hashlib.sha256(m.DIRTYWRAP_SOURCE.encode()).hexdigest()
+        assert m.DIRTYWRAP_SHA256 == expected
+
+    def test_size_matches_source(self):
+        import _dirtywrap_exploit as m
+        assert m.DIRTYWRAP_SIZE == len(m.DIRTYWRAP_SOURCE.encode())
+
+
+class TestBlobLoaderIntegration:
+
+    def test_is_blob_available_true_when_exploit_module_present(self):
+        """Smoke test the live load path — no mocks.  If this fails the
+        vendored module isn't being discovered on the SAPMAP host."""
+        from sapmap_dirtywrap import is_blob_available
+        assert is_blob_available() is True
+
+    def test_load_blob_returns_expected_shape(self):
+        from sapmap_dirtywrap import _load_blob
+        blob = _load_blob()
+        assert blob is not None
+        for key in ("hex", "size", "sha256"):
+            assert key in blob, f"blob missing {key!r}"
+        # hex must round-trip to the source bytes
+        src_bytes = bytes.fromhex(blob["hex"])
+        import _dirtywrap_exploit as m
+        assert src_bytes == m.DIRTYWRAP_SOURCE.encode("utf-8")
+
+    def test_check_dirtywrap_no_longer_reports_blob_missing(self):
+        """With the exploit module shipped, a viable host must NOT see
+        the 'exploit script not yet implemented' error message any
+        more — the reason should transition to the 'viable' case."""
+        from sapmap_dirtywrap import check_dirtywrap
+        fake = _exec_canned({
+            ("uname", "-r"): ["6.1.0-57-cloud-amd64"],
+            ("uname", "-m"): ["x86_64"],
+            ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
+            ("lsmod", ""): ["tls 110592 0"],
+            ("ls", "/lib/modules/6.1.0-57-cloud-amd64/kernel/net/tls/"):
+                ["tls.ko"],
+            ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
+        })
+        with patch("sapmap_exploit.execute_os_command", side_effect=fake):
+            out = check_dirtywrap(_node())
+        assert out["vulnerable"] is True
+        assert out["blob_available"] is True
+        assert "not yet implemented" not in out["reason"].lower()
+        assert "viable" in out["reason"].lower()
+
+
+class TestRunAsRootDelivery:
+    """Cover the SAPXPG delivery pipeline shape — no live exploit fire.
+
+    Patches execute_os_command to a recorder and asserts the pipeline
+    (hex-chunk upload, decode-to-.py, write cmd file, run python3,
+    read b64 result, cleanup) matches the delivery contract that the
+    vendored exploit expects.
+    """
+
+    def test_pipeline_uploads_source_then_runs_python3(self):
+        """The runner must (1) chunk-upload the hex source, (2)
+        hex-decode it to a .py path, (3) base64-write the operator
+        command to a CMD path, (4) invoke `python3 <EXP> <CMD>
+        <RESULT>`, (5) read the result via base64, (6) clean up."""
+        from sapmap_dirtywrap import run_as_root
+
+        calls = []
+
+        def _rec(node, prog, params, long_params="", creds=None,
+                 prefer="", soap_route=None, wsrfc_route=None):
+            calls.append((prog, params, long_params))
+            # Return a base64-looking string for the result read so the
+            # runner's _read_b64 produces a decode-able output.
+            if prog == "base64":
+                import base64 as _b64
+                return {"output": [_b64.b64encode(b"uid=0(root)").decode()],
+                        "success": True}
+            return {"output": [""], "success": True}
+
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            out = run_as_root(_node(), "id")
+
+        # Pipeline assertions — identify the pipeline stages from the
+        # recorded calls.
+        progs = [c[0] for c in calls]
+        assert "python3" in progs                   # upload + decode + exec
+        assert "cat" in progs                       # /bin/su page-cache warm
+        assert "base64" in progs                    # result read
+        assert "rm" in progs                        # cleanup
+
+        # Must end with ok=True and the root-ish stdout decoded back.
+        assert out["ok"] is True
+        assert "uid=0" in out["stdout"]
+
+    def test_runner_invokes_python3_on_the_exploit_path(self):
+        """The invocation of python3 with the exploit .py path must
+        happen — the generated path has a per-run random token so we
+        match on the known prefix."""
+        from sapmap_dirtywrap import run_as_root
+
+        python3_invocations = []
+
+        def _rec(node, prog, params, long_params="", creds=None,
+                 prefer="", soap_route=None, wsrfc_route=None):
+            if prog == "python3" and params and params.startswith("/tmp/.dw_exp_"):
+                python3_invocations.append(params)
+            if prog == "base64":
+                import base64 as _b64
+                return {"output": [_b64.b64encode(b"ok").decode()],
+                        "success": True}
+            return {"output": [""], "success": True}
+
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            run_as_root(_node(), "whoami")
+
+        assert len(python3_invocations) == 1, \
+            f"expected exactly one python3 <exp> invocation, got {python3_invocations}"
+        # The params string must include both a CMD file and a RESULT file.
+        params = python3_invocations[0]
+        assert ".dw_exp_" in params
+        assert ".dw_cmd_" in params
+        assert ".dw_result_" in params
+
+
 def test_run_linux_lpe_dispatches_to_dirtywrap():
     """Operator-forced dirtywrap method routes to
     sapmap_dirtywrap.run_as_root and tags
