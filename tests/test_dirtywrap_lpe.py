@@ -794,7 +794,7 @@ class TestRunAsRootDelivery:
                 import base64 as _b64
                 return {"output": [_b64.b64encode(b"uid=0(root)").decode()],
                         "success": True}
-            if prog == "python3" and "hashlib.sha256" in (long_params or ""):
+            if prog == "python3" and "sha256" in (long_params or "") and "__import__" in (long_params or ""):
                 return {"output": [expected_sha], "success": True}
             return {"output": [""], "success": True}
         return calls, _rec
@@ -817,7 +817,7 @@ class TestRunAsRootDelivery:
         assert "base64" in progs                    # result read
         assert "rm" in progs                        # cleanup
         sha_calls = [c for c in calls
-                     if c[0] == "python3" and "hashlib.sha256" in (c[2] or "")]
+                     if c[0] == "python3" and "sha256" in (c[2] or "") and "__import__" in (c[2] or "")]
         assert len(sha_calls) == 1, "SHA256 integrity check missing"
 
         assert out["ok"] is True
@@ -866,13 +866,37 @@ class TestRunAsRootDelivery:
         progs_after_sha = []
         sha_seen = False
         for c in calls:
-            if "hashlib.sha256" in (c[2] or ""):
+            if "sha256" in (c[2] or "") and "__import__" in (c[2] or ""):
                 sha_seen = True
                 continue
             if sha_seen and c[0] not in ("rm",):
                 progs_after_sha.append(c[0])
         assert "cat" not in progs_after_sha, \
             "exploit should not fire after SHA256 mismatch"
+
+
+    def test_no_spaces_in_python_c_long_params(self):
+        """SAPXPG on kernel 916+ passes long_params through a shell, so
+        spaces in `python3 -c` long_params cause word-splitting:
+        `python3 -c import hashlib` becomes `python3 -c import` →
+        SyntaxError.  Every python3 -c call must use space-free
+        long_params (use __import__('x') instead of import x)."""
+        from sapmap_dirtywrap import run_as_root
+
+        calls, _rec = self._make_recorder()
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            run_as_root(_node(), "id")
+
+        python_c_calls = [
+            (c[1], c[2]) for c in calls
+            if c[0] == "python3" and c[1] == "-c"
+        ]
+        assert python_c_calls, "expected at least one python3 -c call"
+        for params, lp in python_c_calls:
+            assert " " not in (lp or ""), (
+                f"Space in python3 -c long_params breaks SAPXPG shell "
+                f"word-splitting on kernel 916+: {lp!r}"
+            )
 
 
 def test_run_linux_lpe_dispatches_to_dirtywrap():
@@ -916,7 +940,7 @@ class TestProgressPlumbing:
             import base64 as _b64
             return {"output": [_b64.b64encode(b"ok").decode()],
                     "success": True}
-        if prog == "python3" and "hashlib.sha256" in (long_params or ""):
+        if prog == "python3" and "sha256" in (long_params or "") and "__import__" in (long_params or ""):
             from _dirtywrap_exploit import DIRTYWRAP_SHA256
             return {"output": [DIRTYWRAP_SHA256], "success": True}
         return {"output": [""], "success": True}
