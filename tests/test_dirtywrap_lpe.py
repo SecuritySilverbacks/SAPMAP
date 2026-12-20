@@ -247,8 +247,10 @@ class TestCheckDirtywrap:
         assert "tls" in out["reason"].lower()
 
     def test_tls_loaded_and_no_blob_reports_vulnerable_with_blob_note(self):
-        """Prereqs met + blob missing → vulnerable=True (so GUI/autopwn
-        pick it up) but reason explicitly names the missing blob."""
+        """Prereqs met + exploit script missing → vulnerable=True (so
+        GUI/autopwn pick it up) but reason explicitly names what's
+        needed to populate modules/exploitation/_dirtywrap_exploit.py
+        (clean-room re-implementation from the agus.red writeup)."""
         from sapmap_dirtywrap import check_dirtywrap
         fake = _exec_canned({
             ("uname", "-r"): ["6.1.0-57-cloud-amd64"],
@@ -263,8 +265,11 @@ class TestCheckDirtywrap:
             out = check_dirtywrap(_node())
         assert out["vulnerable"] is True
         assert out["blob_available"] is False
-        assert "blob" in out["reason"].lower() or \
-               "build.sh" in out["reason"]
+        # Reason must name the missing script AND cite the writeup so
+        # operators know this is intentional and not a bug.
+        assert "exploit script" in out["reason"].lower()
+        assert "_dirtywrap_exploit.py" in out["reason"]
+        assert "agus.red" in out["reason"] or "writeup" in out["reason"].lower()
 
     def test_full_vulnerable_path_with_blob(self):
         """All prereqs met AND blob vendored → vulnerable, viable."""
@@ -291,14 +296,22 @@ class TestCheckDirtywrap:
 # ===========================================================================
 
 def test_run_as_root_reports_missing_blob_cleanly():
-    """Without a vendored blob, run_as_root must return a clear
-    actionable error — not an opaque "exploit produced no stderr"."""
+    """Without an in-tree exploit script, run_as_root must return a
+    clear actionable error — not an opaque "exploit produced no stderr"
+    — that names the licensing constraint so operators understand this
+    isn't a bug waiting to be filed."""
     from sapmap_dirtywrap import run_as_root
     with patch("sapmap_dirtywrap._load_blob", return_value=None):
         out = run_as_root(_node(), "id")
     assert out["ok"] is False
-    assert "blob not vendored" in out["error"]
-    assert "build.sh" in out["error"]
+    assert "not yet implemented" in out["error"].lower()
+    assert "_dirtywrap_exploit.py" in out["error"]
+    # Cite the licensing situation + the writeup so the message is
+    # self-contained for the first operator who hits it.
+    assert ("no license" in out["error"].lower()
+            or "unlicensed" in out["error"].lower()
+            or "cannot be vendored" in out["error"].lower())
+    assert "agus.red" in out["error"] or "writeup" in out["error"].lower()
 
 
 # ===========================================================================
