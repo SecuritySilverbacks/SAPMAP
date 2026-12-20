@@ -218,7 +218,9 @@ class TestCheckDirtywrap:
             ("uname", "-m"): ["x86_64"],
             ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
             ("lsmod", ""): ["Module  Size", "bonding 1234"],  # no tls line
-            ("modinfo", "tls"): ["filename: /lib/modules/x/kernel/tls.ko"],
+            # Filesystem probe finds the module on disk
+            ("ls", "/lib/modules/6.1.0-57-cloud-amd64/kernel/net/tls/"):
+                ["tls.ko"],
             ("sysctl", "-n kernel.unprivileged_userns_clone"): ["0"],
         })
         with patch("sapmap_exploit.execute_os_command", side_effect=fake):
@@ -230,13 +232,16 @@ class TestCheckDirtywrap:
 
     def test_tls_not_on_disk_blocks(self):
         """Minimal container without net/tls → nothing to load → not
-        vulnerable, with a clear "minimal container" reason."""
+        vulnerable, with a clear "minimal container" reason.  Both the
+        ls probe AND the modinfo fallback must come back empty."""
         from sapmap_dirtywrap import check_dirtywrap
         fake = _exec_canned({
             ("uname", "-r"): ["6.1.0-57-cloud-amd64"],
             ("uname", "-m"): ["x86_64"],
             ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
             ("lsmod", ""): ["Module  Size"],  # empty-ish
+            ("ls", "/lib/modules/6.1.0-57-cloud-amd64/kernel/net/tls/"):
+                ["ls: cannot access '...': No such file or directory"],
             ("modinfo", "tls"): ["modinfo: ERROR: Module tls not found."],
             ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
         })
@@ -257,7 +262,8 @@ class TestCheckDirtywrap:
             ("uname", "-m"): ["x86_64"],
             ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
             ("lsmod", ""): ["Module  Size", "tls 110592 0"],
-            ("modinfo", "tls"): ["filename: /lib/modules/x/kernel/tls.ko"],
+            ("ls", "/lib/modules/6.1.0-57-cloud-amd64/kernel/net/tls/"):
+                ["tls.ko"],
             ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
         })
         with patch("sapmap_exploit.execute_os_command", side_effect=fake), \
@@ -279,7 +285,8 @@ class TestCheckDirtywrap:
             ("uname", "-m"): ["x86_64"],
             ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
             ("lsmod", ""): ["tls 110592 0"],
-            ("modinfo", "tls"): ["filename: /lib/modules/x/kernel/tls.ko"],
+            ("ls", "/lib/modules/6.1.0-57-cloud-amd64/kernel/net/tls/"):
+                ["tls.ko"],
             ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
         })
         with patch("sapmap_exploit.execute_os_command", side_effect=fake), \
@@ -289,6 +296,107 @@ class TestCheckDirtywrap:
         assert out["vulnerable"] is True
         assert out["tls_loadable"] is True
         assert "viable" in out["reason"].lower()
+
+    # --- Compressed-module regressions -----------------------------------
+
+    def test_tls_on_disk_sles_zstd_compressed(self):
+        """SLES 15 SP7 regression: s4hanadev kernel 6.4.0-150700.53.31
+        ships `tls.ko.zst` (zstd-compressed) and SAPXPG's sapadm PATH
+        does NOT include /sbin where modinfo lives → modinfo returns
+        empty.  The filesystem probe MUST still flag the module as
+        present on disk so the probe reports vulnerable rather than
+        "neither loaded nor present"."""
+        from sapmap_dirtywrap import check_dirtywrap
+        kver = "6.4.0-150700.53.31-default"
+        fake = _exec_canned({
+            ("uname", "-r"): [kver],
+            ("uname", "-m"): ["x86_64"],
+            ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
+            ("lsmod", ""): [""],  # not loaded yet
+            ("ls", f"/lib/modules/{kver}/kernel/net/tls/"): ["tls.ko.zst"],
+            # Simulate modinfo returning empty because of the SLES PATH
+            # issue — probe must not require modinfo to succeed.
+            ("modinfo", "tls"): [""],
+            ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
+        })
+        with patch("sapmap_exploit.execute_os_command", side_effect=fake):
+            out = check_dirtywrap(_node())
+        assert out["details"]["tls_on_disk"] is True
+        assert out["tls_loadable"] is True
+        # vulnerable=True reported even though blob is still absent
+        assert out["vulnerable"] is True
+
+    def test_tls_on_disk_xz_compressed(self):
+        """Fedora / Debian commonly ship `tls.ko.xz`.  Filesystem probe
+        must handle the `.xz` suffix the same way it handles `.zst` and
+        bare `.ko`."""
+        from sapmap_dirtywrap import check_dirtywrap
+        kver = "6.11.0-100.fc40.x86_64"
+        fake = _exec_canned({
+            ("uname", "-r"): [kver],
+            ("uname", "-m"): ["x86_64"],
+            ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
+            ("lsmod", ""): [""],
+            ("ls", f"/lib/modules/{kver}/kernel/net/tls/"): ["tls.ko.xz"],
+            ("modinfo", "tls"): [""],
+            ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
+        })
+        with patch("sapmap_exploit.execute_os_command", side_effect=fake):
+            out = check_dirtywrap(_node())
+        assert out["details"]["tls_on_disk"] is True
+        assert out["tls_loadable"] is True
+
+    def test_modinfo_fallback_when_fs_check_empty(self):
+        """If the filesystem probe comes up empty (nonstandard module
+        layout) BUT modinfo succeeds, the probe should still flag the
+        module as present on disk.  This covers minimal/embedded distros
+        that ship modules outside /lib/modules/<kver>/kernel/."""
+        from sapmap_dirtywrap import check_dirtywrap
+        kver = "6.1.0-generic"
+        fake = _exec_canned({
+            ("uname", "-r"): [kver],
+            ("uname", "-m"): ["x86_64"],
+            ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
+            ("lsmod", ""): [""],
+            # ls can't see the dir
+            ("ls", f"/lib/modules/{kver}/kernel/net/tls/"): [
+                "ls: cannot access: No such file or directory"],
+            # ... but modinfo knows where it lives
+            ("modinfo", "tls"):
+                ["filename:       /opt/kernel-modules/tls.ko"],
+            ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
+        })
+        with patch("sapmap_exploit.execute_os_command", side_effect=fake):
+            out = check_dirtywrap(_node())
+        assert out["details"]["tls_modinfo_ok"] is True
+        assert out["tls_loadable"] is True
+
+    def test_sles_path_regression_without_modinfo(self):
+        """Exact s4hanadev reproduction: lsmod shows tls NOT loaded,
+        modinfo returns empty (sapadm shell has no /sbin in PATH), but
+        `ls /lib/modules/<kver>/kernel/net/tls/` shows tls.ko.zst.
+        Prior probe mis-reported "neither loaded nor present on disk";
+        the fixed probe must flag vulnerable."""
+        from sapmap_dirtywrap import check_dirtywrap
+        kver = "6.4.0-150700.53.31-default"
+        fake = _exec_canned({
+            ("uname", "-r"): [kver],
+            ("uname", "-m"): ["x86_64"],
+            ("cat", "/etc/modprobe.d/dirtywrap.conf"): [],
+            ("lsmod", ""): [
+                "Module                  Size  Used by",
+                "bonding               196608  0",
+            ],
+            ("ls", f"/lib/modules/{kver}/kernel/net/tls/"): ["tls.ko.zst"],
+            # modinfo: not found on sapadm PATH, returns empty
+            ("modinfo", "tls"): [""],
+            ("sysctl", "-n kernel.unprivileged_userns_clone"): ["1"],
+        })
+        with patch("sapmap_exploit.execute_os_command", side_effect=fake):
+            out = check_dirtywrap(_node())
+        assert out["tls_loadable"] is True
+        assert out["vulnerable"] is True
+        assert "neither loaded nor present" not in out["reason"].lower()
 
 
 # ===========================================================================
