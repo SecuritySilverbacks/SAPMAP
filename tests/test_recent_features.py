@@ -175,7 +175,7 @@ def test_download_password_hashes_method4_legacy_usr02(monkeypatch):
     captured_calls = []
 
     def fake_read_table(node, table, fields=None, creds=None,
-                         where="", max_rows=0):
+                         where="", max_rows=0, **_kwargs):
         captured_calls.append(list(fields or []))
         if "PWDSALTEDHASH" in (fields or []):
             return []
@@ -219,7 +219,7 @@ def test_download_password_hashes_method3_issha_only(monkeypatch):
     call_count = {"n": 0}
 
     def fake_read_table(node, table, fields=None, creds=None,
-                         where="", max_rows=0):
+                         where="", max_rows=0, **_kwargs):
         call_count["n"] += 1
         # Method 2: wide, includes BCODE+PASSCODE → fail
         if "BCODE" in (fields or []) and "PWDSALTEDHASH" in (fields or []):
@@ -252,7 +252,7 @@ def test_download_password_hashes_method2_full_modern(monkeypatch):
                         lambda node, creds=None: None)
 
     def fake_read_table(node, table, fields=None, creds=None,
-                         where="", max_rows=0):
+                         where="", max_rows=0, **_kwargs):
         return [{"MANDT": "001", "BNAME": "DDIC", "BCODE": "ABCD",
                  "PASSCODE": "EF" * 8, "PWDSALTEDHASH": "{x-issha}xx",
                  "CODVN": "F", "USTYP": "A", "UFLAG": "0"}]
@@ -297,7 +297,7 @@ def test_download_password_hashes_method5_user_inventory_only(monkeypatch):
                         lambda node, creds=None: None)
 
     def fake_read_table(node, table, fields=None, creds=None,
-                         where="", max_rows=0):
+                         where="", max_rows=0, **_kwargs):
         if set(fields or []) == {"MANDT", "BNAME", "USTYP"}:
             return [{"MANDT": "001", "BNAME": "DDIC", "USTYP": "A"}]
         return []  # everything else fails
