@@ -11404,7 +11404,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
         """Run a shell command as root using a Linux LPE technique.
 
         Accepts an optional ``method`` field in the POST body
-        (``"copyfail"`` / ``"peditcow"`` / ``"dirtyfrag"``).  When set,
+        (``"copyfail"`` / ``"peditcow"`` / ``"dirtywrap"`` /
+        ``"dirtyfrag"``).  When set,
         that technique is used verbatim — no auto-pick, no cached-method
         reuse.  When omitted, the auto-picker decides (prefers Copy Fail).
         """

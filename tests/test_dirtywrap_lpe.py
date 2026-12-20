@@ -779,38 +779,47 @@ class TestRunAsRootDelivery:
     vendored exploit expects.
     """
 
-    def test_pipeline_uploads_source_then_runs_python3(self):
-        """The runner must (1) chunk-upload the hex source, (2)
-        hex-decode it to a .py path, (3) base64-write the operator
-        command to a CMD path, (4) invoke `python3 <EXP> <CMD>
-        <RESULT>`, (5) read the result via base64, (6) clean up."""
-        from sapmap_dirtywrap import run_as_root
-
+    @staticmethod
+    def _make_recorder(*, sha_to_return=None):
+        """Build an execute_os_command recorder that handles both the
+        base64 result-read AND the SHA256 integrity verification step."""
+        from _dirtywrap_exploit import DIRTYWRAP_SHA256
+        expected_sha = sha_to_return or DIRTYWRAP_SHA256
         calls = []
 
         def _rec(node, prog, params, long_params="", creds=None,
                  prefer="", soap_route=None, wsrfc_route=None):
             calls.append((prog, params, long_params))
-            # Return a base64-looking string for the result read so the
-            # runner's _read_b64 produces a decode-able output.
             if prog == "base64":
                 import base64 as _b64
                 return {"output": [_b64.b64encode(b"uid=0(root)").decode()],
                         "success": True}
+            if prog == "python3" and "hashlib.sha256" in (long_params or ""):
+                return {"output": [expected_sha], "success": True}
             return {"output": [""], "success": True}
+        return calls, _rec
 
+    def test_pipeline_uploads_source_then_runs_python3(self):
+        """The runner must (1) chunk-upload the hex source, (2)
+        hex-decode it to a .py path, (2.5) SHA256-verify the decoded
+        script, (3) base64-write the operator command to a CMD path,
+        (4) invoke `python3 <EXP> <CMD> <RESULT>`, (5) read the result
+        via base64, (6) clean up."""
+        from sapmap_dirtywrap import run_as_root
+
+        calls, _rec = self._make_recorder()
         with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
             out = run_as_root(_node(), "id")
 
-        # Pipeline assertions — identify the pipeline stages from the
-        # recorded calls.
         progs = [c[0] for c in calls]
         assert "python3" in progs                   # upload + decode + exec
         assert "cat" in progs                       # /bin/su page-cache warm
         assert "base64" in progs                    # result read
         assert "rm" in progs                        # cleanup
+        sha_calls = [c for c in calls
+                     if c[0] == "python3" and "hashlib.sha256" in (c[2] or "")]
+        assert len(sha_calls) == 1, "SHA256 integrity check missing"
 
-        # Must end with ok=True and the root-ish stdout decoded back.
         assert out["ok"] is True
         assert "uid=0" in out["stdout"]
 
@@ -822,26 +831,48 @@ class TestRunAsRootDelivery:
 
         python3_invocations = []
 
+        _, base_rec = self._make_recorder()
+
         def _rec(node, prog, params, long_params="", creds=None,
                  prefer="", soap_route=None, wsrfc_route=None):
             if prog == "python3" and params and params.startswith("/tmp/.dw_exp_"):
                 python3_invocations.append(params)
-            if prog == "base64":
-                import base64 as _b64
-                return {"output": [_b64.b64encode(b"ok").decode()],
-                        "success": True}
-            return {"output": [""], "success": True}
+            return base_rec(node, prog, params, long_params=long_params,
+                            creds=creds, prefer=prefer,
+                            soap_route=soap_route, wsrfc_route=wsrfc_route)
 
         with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
             run_as_root(_node(), "whoami")
 
         assert len(python3_invocations) == 1, \
             f"expected exactly one python3 <exp> invocation, got {python3_invocations}"
-        # The params string must include both a CMD file and a RESULT file.
         params = python3_invocations[0]
         assert ".dw_exp_" in params
         assert ".dw_cmd_" in params
         assert ".dw_result_" in params
+
+    def test_sha256_mismatch_aborts_before_exploit_runs(self):
+        """If the reconstructed .py has a different hash (delivery
+        corruption), run_as_root must abort with a clear error BEFORE
+        firing the exploit — never run corrupted code on the target."""
+        from sapmap_dirtywrap import run_as_root
+
+        calls, _rec = self._make_recorder(sha_to_return="0" * 64)
+        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+            out = run_as_root(_node(), "id")
+
+        assert out["ok"] is False
+        assert "corrupted" in out["error"].lower()
+        progs_after_sha = []
+        sha_seen = False
+        for c in calls:
+            if "hashlib.sha256" in (c[2] or ""):
+                sha_seen = True
+                continue
+            if sha_seen and c[0] not in ("rm",):
+                progs_after_sha.append(c[0])
+        assert "cat" not in progs_after_sha, \
+            "exploit should not fire after SHA256 mismatch"
 
 
 def test_run_linux_lpe_dispatches_to_dirtywrap():
@@ -877,33 +908,34 @@ class TestProgressPlumbing:
     frozen on the initial 'delivering exploit script' line for 1-2
     minutes (observed on s4hanadev feedback 2026-12-20)."""
 
+    @staticmethod
+    def _sha_aware_rec(node, prog, params, long_params="", creds=None,
+                       prefer="", soap_route=None, wsrfc_route=None):
+        """Recorder that handles base64 AND SHA256 verification."""
+        if prog == "base64":
+            import base64 as _b64
+            return {"output": [_b64.b64encode(b"ok").decode()],
+                    "success": True}
+        if prog == "python3" and "hashlib.sha256" in (long_params or ""):
+            from _dirtywrap_exploit import DIRTYWRAP_SHA256
+            return {"output": [DIRTYWRAP_SHA256], "success": True}
+        return {"output": [""], "success": True}
+
     def test_progress_cb_receives_upload_and_stage_messages(self):
         from sapmap_dirtywrap import run_as_root
         messages = []
 
-        def _rec(node, prog, params, long_params="", creds=None,
-                 prefer="", soap_route=None, wsrfc_route=None):
-            if prog == "base64":
-                import base64 as _b64
-                return {"output": [_b64.b64encode(b"ok").decode()],
-                        "success": True}
-            return {"output": [""], "success": True}
-
-        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+        with patch("sapmap_exploit.execute_os_command",
+                   side_effect=self._sha_aware_rec):
             run_as_root(_node(), "id",
                         progress_cb=lambda m: messages.append(m))
 
-        # We must hear SOMETHING during delivery, something firing the
-        # exploit, and something reading back.  Order isn't rigid, but
-        # presence is.
         joined = " | ".join(messages).lower()
         assert messages, "progress_cb received no messages at all"
-        # At least one upload chunk progress line (chunk uploader
-        # fires at 5% steps).
-        assert any("uploading exploit chunk" in m.lower() for m in messages)
-        # The firing stage.
+        assert any("uploading" in m.lower() and "chunk" in m.lower()
+                    for m in messages)
+        assert "verifying" in joined or "integrity" in joined
         assert "firing exploit" in joined
-        # The result read-back stage.
         assert "reading result" in joined
 
     def test_progress_cb_none_is_tolerated(self):
@@ -911,15 +943,8 @@ class TestProgressPlumbing:
         break — the runner's internal forwarder is guarded for that."""
         from sapmap_dirtywrap import run_as_root
 
-        def _rec(node, prog, params, long_params="", creds=None,
-                 prefer="", soap_route=None, wsrfc_route=None):
-            if prog == "base64":
-                import base64 as _b64
-                return {"output": [_b64.b64encode(b"ok").decode()],
-                        "success": True}
-            return {"output": [""], "success": True}
-
-        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+        with patch("sapmap_exploit.execute_os_command",
+                   side_effect=self._sha_aware_rec):
             out = run_as_root(_node(), "id", progress_cb=None)
         assert out["ok"] is True
 
@@ -929,18 +954,11 @@ class TestProgressPlumbing:
         runner wraps every _progress call in try/except."""
         from sapmap_dirtywrap import run_as_root
 
-        def _rec(node, prog, params, long_params="", creds=None,
-                 prefer="", soap_route=None, wsrfc_route=None):
-            if prog == "base64":
-                import base64 as _b64
-                return {"output": [_b64.b64encode(b"ok").decode()],
-                        "success": True}
-            return {"output": [""], "success": True}
-
         def _bad(_msg):
             raise RuntimeError("deliberate test failure")
 
-        with patch("sapmap_exploit.execute_os_command", side_effect=_rec):
+        with patch("sapmap_exploit.execute_os_command",
+                   side_effect=self._sha_aware_rec):
             out = run_as_root(_node(), "id", progress_cb=_bad)
         assert out["ok"] is True
 
