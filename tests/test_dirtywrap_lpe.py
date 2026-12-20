@@ -144,6 +144,13 @@ class TestKernelClassifier:
         v, _ = is_dirtywrap_vulnerable(f"{ver}-generic")
         assert v is expected, f"kernel {ver}: want vulnerable={expected}, got {v}"
 
+    def test_sles15_sp7_flagged_with_backport_caveat(self):
+        """SLES 15 SP7 kernel 6.4.0 is in range but SUSE may backport."""
+        from sapmap_dirtywrap import is_dirtywrap_vulnerable
+        v, r = is_dirtywrap_vulnerable("6.4.0-150700.53.31-default")
+        assert v is True
+        assert "sles" in r.lower() or "backport" in r.lower()
+
     def test_unparsable_kernel_reported_cleanly(self):
         from sapmap_dirtywrap import is_dirtywrap_vulnerable
         v, r = is_dirtywrap_vulnerable("something-weird-nonnumeric")
@@ -717,6 +724,26 @@ class TestExploitModule:
             "clean-room boundary breach — direct link to upstream file"
         assert "raw.githubusercontent.com/agusnicco/DirtyWrap" not in src, \
             "clean-room boundary breach — raw-content link to upstream file"
+
+    def test_source_uses_ctypes_splice_not_bare_os_splice(self):
+        """os.splice was added in Python 3.10; SAP hosts ship 3.6 (SLES).
+        The exploit must use _splice() with a ctypes fallback, not bare
+        os.splice() calls that crash on older Pythons."""
+        import _dirtywrap_exploit as m
+        src = m.DIRTYWRAP_SOURCE
+        for line in src.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if "os.splice(" in stripped:
+                assert False, \
+                    f"bare os.splice() call found — must use _splice shim: {line!r}"
+        assert "_splice(" in src, \
+            "exploit missing _splice() calls — ctypes shim not wired"
+        assert "ctypes" in src, \
+            "exploit missing ctypes import for splice shim"
+        assert "_NR_SPLICE" in src or "275" in src, \
+            "exploit missing splice syscall number"
 
     def test_sha256_matches_source(self):
         import _dirtywrap_exploit as m
