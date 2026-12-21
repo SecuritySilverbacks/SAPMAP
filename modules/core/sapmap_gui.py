@@ -11404,7 +11404,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
         """Run a shell command as root using a Linux LPE technique.
 
         Accepts an optional ``method`` field in the POST body
-        (``"copyfail"`` / ``"peditcow"`` / ``"dirtyfrag"``).  When set,
+        (``"copyfail"`` / ``"peditcow"`` / ``"dirtywrap"`` /
+        ``"dirtyfrag"``).  When set,
         that technique is used verbatim — no auto-pick, no cached-method
         reuse.  When omitted, the auto-picker decides (prefers Copy Fail).
         """
@@ -11424,10 +11425,30 @@ def create_app(api: SAPMAPApi) -> Bottle:
             label = (f"{sid}: Linux LPE ({chosen_method}) — running: "
                      f"{command}") if chosen_method else (
                      f"{sid}: Linux LPE — running: {command}")
-            _task_start(f"{sid}:exploit_linux_lpe", label)
+            task_key = f"{sid}:exploit_linux_lpe"
+            _task_start(task_key, label)
+
+            # Forward fine-grained progress into the same activeTasks
+            # map the GUI polls once a second.  DirtyWrap's delivery
+            # chain is ~130 SAPXPG calls on a 16 KB exploit script (3-4
+            # min wall-clock), and without this the operator just sees
+            # the task label frozen at "running: id" the entire upload.
+            # Copy Fail / pedit-COW / Dirty Frag also accept
+            # progress_cb on run_as_root; the forwarder is universal.
+            def _progress(msg: str):
+                try:
+                    _task_update(
+                        task_key,
+                        f"{sid}: Linux LPE"
+                        + (f" ({chosen_method})" if chosen_method else "")
+                        + f" — {msg}")
+                except Exception:
+                    pass
+
             try:
                 from sapmap_lpe_auto import run_linux_lpe
-                res = run_linux_lpe(node, command, method=chosen_method)
+                res = run_linux_lpe(node, command, method=chosen_method,
+                                    progress_cb=_progress)
                 method = res.get("method") or "?"
                 if res.get("ok"):
                     sapmap_findings.emit_finding(
