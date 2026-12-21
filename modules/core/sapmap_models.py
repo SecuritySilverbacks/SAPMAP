@@ -1019,12 +1019,17 @@ class SAPNode:
     telemetry_profile: Optional[AbapTelemetryProfile] = None
     position: Optional[tuple] = None    # (x, y) on map — None = auto-layout
 
-    # Linux LPE state.  Two techniques covered today:
+    # Linux LPE state.  Four techniques covered today:
     #   * Copy Fail (CVE-2026-31431) — pure-Python AF_ALG AEAD bug
     #   * Dirty Frag (no CVE, embargo broke 2026) — vendored static
     #     binary chaining xfrm-ESP + RxRPC page-cache writes
+    #   * pedit-COW (CVE-2026-46331) — net/sched/act_pedit partial COW
+    #   * DirtyWrap (CVE-2026-145930) — net/tls kTLS splice page-cache
+    #     write.  Deterministic, widest coverage (every kernel v4.20+
+    #     through v7.4-rc5 + RHEL 8/9 4.18/5.14 backports).
     # ``linux_lpe_method`` records which technique the auto-picker
-    # selected on the most recent check ("copyfail" / "dirtyfrag" / "").
+    # selected on the most recent check
+    # ("copyfail" / "dirtyfrag" / "peditcow" / "dirtywrap" / "").
     copyfail_vulnerable: bool = False    # True if kernel + authencesn + python3
     copyfail_root_obtained: bool = False # True after successful root cmd exec
     copyfail_kernel: str = ""            # kernel version string from uname -r
@@ -1039,7 +1044,15 @@ class SAPNode:
     peditcow_vulnerable: bool = False
     peditcow_root_obtained: bool = False
     peditcow_kernel: str = ""
-    linux_lpe_method: str = ""           # "copyfail" / "dirtyfrag" / "peditcow" / ""
+    # DirtyWrap (CVE-2026-145930) — kTLS splice page-cache write.
+    # Widest coverage of the four: every upstream kernel v4.20+ (2018)
+    # through v7.4-rc5, plus RHEL 8.10's 4.18 and RHEL 9.9's 5.14
+    # backports.  Deterministic single-shot, targets /bin/su.
+    # Detection-only until _dirtywrap_blob.py is vendored.
+    dirtywrap_vulnerable: bool = False
+    dirtywrap_root_obtained: bool = False
+    dirtywrap_kernel: str = ""
+    linux_lpe_method: str = ""           # "copyfail" / "dirtyfrag" / "peditcow" / "dirtywrap" / ""
 
     # Virtual SAP Death Star arm state — public so the GUI can gate the
     # Disarm menu on ``death_star_hook_pid > 0`` (only enable Disarm
@@ -1698,6 +1711,9 @@ class SAPNode:
             "peditcow_vulnerable": self.peditcow_vulnerable,
             "peditcow_root_obtained": self.peditcow_root_obtained,
             "peditcow_kernel": self.peditcow_kernel,
+            "dirtywrap_vulnerable": self.dirtywrap_vulnerable,
+            "dirtywrap_root_obtained": self.dirtywrap_root_obtained,
+            "dirtywrap_kernel": self.dirtywrap_kernel,
             "death_star_hook_pid": self.death_star_hook_pid,
             "linux_lpe_method": self.linux_lpe_method,
             "ssh_keys_harvested": self.ssh_keys_harvested,
@@ -1878,6 +1894,9 @@ class SAPNode:
             peditcow_vulnerable=d.get("peditcow_vulnerable", False),
             peditcow_root_obtained=d.get("peditcow_root_obtained", False),
             peditcow_kernel=d.get("peditcow_kernel", ""),
+            dirtywrap_vulnerable=d.get("dirtywrap_vulnerable", False),
+            dirtywrap_root_obtained=d.get("dirtywrap_root_obtained", False),
+            dirtywrap_kernel=d.get("dirtywrap_kernel", ""),
             death_star_hook_pid=int(d.get("death_star_hook_pid", 0) or 0),
             linux_lpe_method=d.get("linux_lpe_method", ""),
             ssh_keys_harvested=d.get("ssh_keys_harvested", False),
