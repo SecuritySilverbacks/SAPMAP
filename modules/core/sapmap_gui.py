@@ -19648,6 +19648,58 @@ def create_app(api: SAPMAPApi) -> Bottle:
              f"DBCON USR02 dump {con_name}", _run)
         return json.dumps({"status": "started"})
 
+    @app.route("/api/node/<sid>/harvest_cua_hashes", method="POST")
+    def node_harvest_cua_hashes(sid):
+        """Harvest password hashes from CUA USERCLONE IDocs (issue #337)."""
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+        creds = node.best_credentials()
+        if not creds:
+            return json.dumps({
+                "error": "No verified RFC credential — harvester needs "
+                          "S_TABU_NAM (or EDI1 S_RFC) to read EDIDC/EDIDD"})
+
+        def _run():
+            _task_start(f"{sid}:cua_harvest",
+                        f"CUA IDoc hash harvest ({sid})")
+            try:
+                from sapmap_cua_hash_harvest import (
+                    harvest_cua_hashes, build_harvest_finding)
+                res = harvest_cua_hashes(node, creds=creds)
+                node.cua_role = res.get("cua_role", "") or node.cua_role
+                node.cua_hashes_harvested = True
+                paths = list(res.get("loot_paths") or [])
+                if paths:
+                    node.cua_hash_loot_paths = sorted(set(
+                        (node.cua_hash_loot_paths or []) + paths))
+                finding = build_harvest_finding(res, node)
+                if finding is not None:
+                    node.findings.append(finding)
+                    if finding.severity >= 4:  # HIGH or CRITICAL
+                        node.has_critical_finding = True
+                    sapmap_findings.emit_finding(
+                        finding.severity.name, sid,
+                        f"CUA IDoc hash harvest — role="
+                        f"{res.get('cua_role')}, "
+                        f"users={res.get('users_extracted', 0)}, "
+                        f"idocs={res.get('idocs_scanned', 0)}",
+                        ref="cua.idoc.harvest",
+                        attack_capability="creds.cua_idoc_harvest")
+                api.state.save()
+            except Exception as _ex:
+                import traceback as _tb
+                print(f"[!] {sid}: CUA harvest crashed: "
+                      f"{type(_ex).__name__}: {_ex}")
+                _tb.print_exc()
+            finally:
+                _task_end(f"{sid}:cua_harvest")
+
+        _bg(f"{sid}:cua_harvest",
+             f"CUA IDoc hash harvest {sid}", _run)
+        return json.dumps({"status": "started"})
+
     @app.route("/api/node/<sid>/create_tcpip_dest", method="POST")
     def node_create_tcpip(sid):
         response.content_type = "application/json"

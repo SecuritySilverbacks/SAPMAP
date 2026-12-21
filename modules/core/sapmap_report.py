@@ -12,6 +12,7 @@ straight into a Word / Confluence page.
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from typing import Optional
 
@@ -1965,6 +1966,38 @@ def _secstore_section(state: SAPMAPState) -> list:
     return out
 
 
+def _cua_hashes_section(state: SAPMAPState) -> list:
+    """Central User Administration IDoc hash-harvest results
+    (issue #337).  One row per node with a harvest result."""
+    harvested = []
+    for sid, n in sorted(state.nodes.items()):
+        if not getattr(n, "cua_hashes_harvested", False):
+            continue
+        harvested.append((sid, n))
+    if not harvested:
+        return []
+    out = ["## CUA IDoc password-hash harvest", ""]
+    out.append(
+        "Hashes replicated via Central User Administration USERCLONE "
+        "IDocs.  SAPMAP read EDIDC/EDIDD (or called "
+        "`IDOC_READ_COMPLETELY`) and extracted the BCODE/PASSCODE/"
+        "PWDSALTEDHASH fields from the `E1BPLOGOND` segments.  Loot "
+        "files live in `loot/cua_hashes/` as JTR records plus a "
+        "JSON sidecar.")
+    out.append("")
+    out.append("| SID | CUA role | Loot files |")
+    out.append("| --- | --- | --- |")
+    for sid, n in harvested:
+        role = (getattr(n, "cua_role", "") or "—")
+        paths = list(getattr(n, "cua_hash_loot_paths", []) or [])
+        files = (", ".join(f"`{_esc(os.path.basename(p))}`"
+                            for p in paths)
+                  if paths else "—")
+        out.append(f"| {sid} | {role} | {files} |")
+    out.append("")
+    return out
+
+
 def _dbcon_section(state: SAPMAPState) -> list:
     """DBCON direct-DB pivot results (issue #21)."""
     edges = []
@@ -3465,6 +3498,7 @@ def build_markdown_report(state: SAPMAPState,
         sections.extend(lock_section)
     for extra in (_impact_section(state),
                   _secstore_section(state),
+                  _cua_hashes_section(state),
                   _dbcon_section(state),
                   _tms_section(state),
                   _created_users_section(state),
