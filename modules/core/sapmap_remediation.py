@@ -124,7 +124,16 @@ CATALOG: Dict[str, Remediation] = {
             "server hostnames.",
             "In the instance profile (DEFAULT.PFL or per-instance .PFL) "
             "set: gw/acl_mode = 1 (enforce ACLs), gw/sim_mode = 0 (stop "
-            "logging-only mode), gw/reg_no_conn_info = 1.",
+            "logging-only mode), gw/reg_no_conn_info = 255.  Per SAP "
+            "Note 1444282 this parameter is a bitmask — each bit (1, "
+            "2, 4, 8, 16, 32, 64, 128) activates one gateway security "
+            "fix; the documented value 255 activates every fix the "
+            "note introduces.  On kernel 7.4x and later some bits are "
+            "always active and only 1, 64 and 128 remain operator-"
+            "settable (SAP Notes 2123405 and 2269642) — on those "
+            "kernels 255 is still the right value (unused bits are "
+            "ignored), and setting only `= 1` leaves two of the three "
+            "operator-controllable fixes OFF.",
             "Activate the new ACL without a downtime by running `gwmon` "
             "and selecting Re-read ACL files, OR restart the dispatcher "
             "to ensure all worker processes pick up the new policy.",
@@ -146,6 +155,8 @@ CATALOG: Dict[str, Remediation] = {
             _note(1408081),
             _note(1425765),
             _note(1444282),
+            _note(2123405),   # kernel 7.4x gw/reg_no_conn_info bits
+            _note(2269642),   # kernel 7.4x gw/reg_no_conn_info bits
             _attack("T1190"),
         ],
         requires_restart=False,    # gwmon Re-read avoids downtime
@@ -1004,15 +1015,22 @@ CATALOG: Dict[str, Remediation] = {
 
     "privesc.dpmon_sap_star": Remediation(
         fix_summary=(
-            "Disable dpmon virtual SAP* (kernel 790+); restrict OS-exec "
+            "Disable the dpmon virtual SAP* feature (SAP Note 3633474, "
+            "kernel 7.93 patch 321 / 9.16 patch 60); restrict OS-exec "
             "to <sid>adm with explicit auditing"
         ),
         fix_steps=[
-            "Apply SAP Note 3303172 mitigation: set the kernel parameter "
-            "rdisp/vserver/dpmon_sap_star = 0 in DEFAULT.PFL (default "
-            "value on the patched kernel; explicit setting documents "
-            "intent).  Without this, anyone with <sid>adm OS access can "
-            "request a SAP* OTP for any client.",
+            "Apply the SAP Note 3633474 mitigation: set the STATIC "
+            "profile parameter login/create_virtual_user_sapstar = 0 "
+            "in DEFAULT.PFL (default value 1 enables the feature).  "
+            "Without this, anyone with <sid>adm OS access can request "
+            "a SAP* OTP for any client via dpmon.  Note: the switch "
+            "is delivered with kernel 7.93 patch 321 and 9.16 patch "
+            "60 — older patch levels do not recognise this parameter "
+            "and remain exposed; upgrade the kernel first.  SAP Note "
+            "3303172 (originally cited by this entry) describes HOW "
+            "the virtual SAP* is activated but does NOT define the "
+            "disable switch; the switch comes from SAP Note 3633474.",
             "Restrict OS access on the SAP host: only basis admins "
             "should be able to log in as <sid>adm.  Combined with the "
             "kernel parameter this closes the SAP* OTP loop.",
@@ -1022,11 +1040,17 @@ CATALOG: Dict[str, Remediation] = {
         verification=[
             "Re-run SAPMAP → dpmon SAP* creation against the node; "
             "expect 'dpmon SAP* disabled by kernel parameter'.",
-            "RZ11 → rdisp/vserver/dpmon_sap_star = 0 (read-only post-"
-            "boot).",
+            "RZ11 → login/create_virtual_user_sapstar = 0 (STATIC — "
+            "read-only post-boot; needs restart to take effect).",
+            "Confirm kernel patch level: disp+work --version must "
+            "report kernel 7.93 patch 321+ OR 9.16 patch 60+.  On "
+            "older patch levels the parameter is silently ignored and "
+            "dpmon virtual SAP* remains callable regardless of the "
+            "profile setting.",
         ],
         refs=[
-            _note(3303172),
+            _note(3303172),   # describes the feature
+            _note(3633474),   # defines the disable switch
             _attack("T1068"),
             _attack("T1078"),
         ],

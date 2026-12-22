@@ -277,3 +277,103 @@ def test_finding_dataclass_still_accepts_legacy_string():
     assert d["remediation"] == "legacy plain string remediation"
     revived = Finding.from_dict(d)
     assert revived.remediation == "legacy plain string remediation"
+
+
+# ---------------------------------------------------------------------------
+# Issue #311 — remediation catalogue parameter values must match the
+# SAP Notes they belong to.  Two defects reported by cyberacrobat:
+#   1. gw/reg_no_conn_info was recommended as `= 1`; per SAP Note
+#      1444282 the parameter is a bitmask and `255` activates every
+#      fix (kernel 7.4x+ ignores unused bits but `1` still leaves two
+#      operator-settable fixes OFF — SAP Notes 2123405 / 2269642).
+#   2. The dpmon virtual-SAP* mitigation named a non-existent
+#      parameter `rdisp/vserver/dpmon_sap_star`.  The real switch is
+#      `login/create_virtual_user_sapstar = 0` from SAP Note 3633474
+#      (delivered with kernel 7.93 patch 321 / 9.16 patch 60).
+# ---------------------------------------------------------------------------
+
+
+def _ref_labels(entry):
+    """Flatten a Remediation entry's refs into a list of labels for
+    substring assertion."""
+    return [label for (label, _url) in entry.refs]
+
+
+def test_issue_311_gw_reg_no_conn_info_recommends_255_not_1():
+    """gw/reg_no_conn_info is a bitmask per SAP Note 1444282 — 255
+    activates every fix the note introduces.  Setting `= 1` only
+    activates the first bit and on kernel 7.4x+ leaves two of the
+    three operator-settable fixes OFF.  Issue #311 pin."""
+    entry = rm.CATALOG["exploit.10kblaze"]
+    joined = " ".join(entry.fix_steps)
+    assert "gw/reg_no_conn_info = 255" in joined, (
+        "exploit.10kblaze fix_steps must recommend "
+        "gw/reg_no_conn_info = 255 (bitmask-all-fixes per SAP Note "
+        "1444282), not = 1 which leaves fixes off.  Issue #311.")
+    # And must NOT recommend the broken `= 1` value anymore
+    assert "gw/reg_no_conn_info = 1," not in joined, (
+        "exploit.10kblaze still contains the stale "
+        "gw/reg_no_conn_info = 1 recommendation — issue #311 regression.")
+
+
+def test_issue_311_gw_entry_cites_kernel74x_bitmask_notes():
+    """The entry's refs must include SAP Notes 2123405 and 2269642
+    now that the fix_steps text cites them for the kernel 7.4x+
+    operator-settable bits."""
+    entry = rm.CATALOG["exploit.10kblaze"]
+    labels = _ref_labels(entry)
+    joined = " ".join(labels)
+    assert "1444282" in joined, "SAP Note 1444282 must be referenced"
+    assert "2123405" in joined, (
+        "SAP Note 2123405 (kernel 7.4x gw/reg_no_conn_info bits) must "
+        "be referenced — fix_steps cites it.  Issue #311.")
+    assert "2269642" in joined, (
+        "SAP Note 2269642 (kernel 7.4x gw/reg_no_conn_info bits) must "
+        "be referenced — fix_steps cites it.  Issue #311.")
+
+
+def test_issue_311_dpmon_sap_star_uses_real_profile_parameter():
+    """privesc.dpmon_sap_star's disable switch is
+    `login/create_virtual_user_sapstar = 0` (SAP Note 3633474).  The
+    old recommendation `rdisp/vserver/dpmon_sap_star = 0` named a
+    parameter that does not exist in any SAP Note.  Issue #311 pin."""
+    entry = rm.CATALOG["privesc.dpmon_sap_star"]
+    joined = " ".join(entry.fix_steps + entry.verification)
+    assert "login/create_virtual_user_sapstar = 0" in joined, (
+        "privesc.dpmon_sap_star must recommend "
+        "login/create_virtual_user_sapstar = 0 (SAP Note 3633474); "
+        "issue #311.")
+    assert "rdisp/vserver/dpmon_sap_star" not in joined, (
+        "privesc.dpmon_sap_star still recommends the non-existent "
+        "parameter rdisp/vserver/dpmon_sap_star — issue #311 "
+        "regression.")
+
+
+def test_issue_311_dpmon_entry_cites_sap_note_3633474():
+    """SAP Note 3633474 (which defines the disable switch) must be
+    referenced in the entry's refs — not only 3303172 (which only
+    describes HOW the feature is activated, not the disable path)."""
+    entry = rm.CATALOG["privesc.dpmon_sap_star"]
+    joined = " ".join(_ref_labels(entry))
+    assert "3633474" in joined, (
+        "privesc.dpmon_sap_star refs must include SAP Note 3633474 "
+        "— that is the note that defines the "
+        "login/create_virtual_user_sapstar parameter.  Issue #311.")
+    # 3303172 still relevant (describes the feature) — don't remove it
+    assert "3303172" in joined, (
+        "SAP Note 3303172 (feature description) should remain in "
+        "the refs alongside 3633474 (disable switch).")
+
+
+def test_issue_311_dpmon_entry_warns_about_kernel_patch_prerequisite():
+    """The login/create_virtual_user_sapstar parameter is delivered
+    with kernel 7.93 patch 321 / 9.16 patch 60; older patch levels
+    silently ignore it.  The entry must warn operators about this."""
+    entry = rm.CATALOG["privesc.dpmon_sap_star"]
+    joined = " ".join(entry.fix_steps + entry.verification)
+    assert "7.93" in joined and "321" in joined, (
+        "dpmon entry must cite kernel 7.93 patch 321 prerequisite "
+        "for login/create_virtual_user_sapstar; issue #311.")
+    assert "9.16" in joined and "60" in joined, (
+        "dpmon entry must cite kernel 9.16 patch 60 prerequisite; "
+        "issue #311.")
