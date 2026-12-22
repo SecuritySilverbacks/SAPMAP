@@ -1525,8 +1525,6 @@ body {
       <div class="ctx-item" data-action="scc_via_sap_extract_keystore" style="color:#f85149">&#128272; Extract Keystore + Decrypt SSFS (CROWN JEWELS)</div>
       <div class="ctx-item" data-action="scc_via_sap_download_hashes">&#128196; Harvest SCC Password Hashes</div>
       <div class="ctx-sep"></div>
-      <div class="ctx-item" data-action="harvest_cua_hashes">&#128273; Harvest CUA IDoc Hashes</div>
-      <div class="ctx-sep"></div>
       <div class="ctx-item" data-action="harvest_scc">&#9928; Harvest SCC Files (post-RCE)</div>
       <div class="ctx-item" data-action="harvest_scc_hashes_via_lpe" style="color:#f0883e">&#128274; Harvest SCC Hashes (escalate via Linux LPE)</div>
       <div class="ctx-item" data-action="harvest_scc_mappings">&#128194; Harvest SCC Mappings (OS-exec)</div>
@@ -1600,6 +1598,7 @@ body {
     <div class="ctx-item">&#128230; Data Extraction</div>
     <div class="ctx-sub">
       <div class="ctx-item" data-action="download_hashes">&#128273; Extract Hashes for Cracking</div>
+      <div class="ctx-item" data-action="harvest_cua_hashes">&#128273; Harvest CUA IDoc Hashes</div>
       <div class="ctx-item" data-action="wd_extract_icmauth">&#128272; Extract WD password hashes (icmauth.txt)</div>
       <div class="ctx-item" data-action="download_secstore">&#128273; Download SecStore (RSECTAB)</div>
       <div class="ctx-item" data-action="download_java_secstore">&#128273; Download Java Secure Store</div>
