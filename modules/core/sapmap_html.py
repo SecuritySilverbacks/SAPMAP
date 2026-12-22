@@ -1195,6 +1195,11 @@ body {
   <input type="number" id="adv-alive-timeout" value="0.5" min="0.2" max="5" step="0.1" style="width:50px" title="Timeout for host alive detection (seconds)">
   <label style="cursor:pointer"><input type="checkbox" id="adv-skip-alive" style="margin-right:3px">Skip Alive Sweep</label>
   <label style="cursor:pointer" title="Send ONE login POST per Cloud Connector found (Administrator/manage). Off by default — leaves a failed-login audit entry on the SCC."><input type="checkbox" id="adv-scc-probe-creds" style="margin-right:3px">SCC: Probe Default Creds</label>
+  <!-- Issue #321: opt-in exhaustive TCP sweep.  Default OFF. -->
+  <label style="cursor:pointer" title="Probe every TCP port 1-65535 on each host instead of the canonical SAP port set. Much slower (minutes per host) but catches SAP listeners on non-standard ports — e.g. HANA XSA on 25000, custom ICM remaps, operator-renumbered sapstartsrv."><input type="checkbox" id="adv-all-ports" style="margin-right:3px" onchange="onAllPortsToggle()">Scan ALL Ports (slow)</label>
+  <label id="adv-port-range-label" style="opacity:0.4;cursor:default;margin-left:4px">Range:</label>
+  <input type="text" id="adv-port-range" value="1-65535" disabled style="width:85px;opacity:0.4" title="Port range for all-ports scan (default 1-65535). Try 1-49151 to skip the IANA-dynamic/ephemeral range for IDS friendliness.">
+  <label style="cursor:pointer;opacity:0.4" id="adv-confirm-slow-label" title="Required when --all-ports scans multiple hosts with ETA > 15 min/host.  Operator consent that a long multi-host scan is intentional."><input type="checkbox" id="adv-confirm-slow" disabled style="margin-right:3px">Confirm Slow</label>
 </div>
 
 <!-- Activity Bar -->
@@ -1433,6 +1438,7 @@ body {
     <div class="ctx-sub">
       <div class="ctx-item" data-action="deep_scan">&#128260; Deep Scan (full SAPology)</div>
       <div class="ctx-item" data-action="standard_scan">&#128270; Standard Scan (fingerprint host)</div>
+      <div class="ctx-item" data-action="standard_scan_all_ports" title="Issue #321: probe every TCP port 1-65535 on this host (slow).  Catches SAP listeners on non-canonical ports (HANA XSA on 25000, custom ICM remaps).  Budget ~1-2 min on LAN.">&#128269; Standard Scan — ALL ports (slow)</div>
       <div class="ctx-item write-op" data-action="analyse_capabilities">&#128201; Analyse User Capabilities</div>
       <div class="ctx-item" data-action="rfc_system_info">&#128225; RFC System Info</div>
       <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
@@ -4212,6 +4218,10 @@ async function startScan() {
     alive_timeout: parseFloat(document.getElementById('adv-alive-timeout').value) || 0.5,
     skip_alive: document.getElementById('adv-skip-alive').checked,
     scc_probe_default_creds: !!(document.getElementById('adv-scc-probe-creds') && document.getElementById('adv-scc-probe-creds').checked),
+    // Issue #321: opt-in exhaustive TCP sweep (Pass 3 after canonical Pass 1/2)
+    all_ports: !!(document.getElementById('adv-all-ports') && document.getElementById('adv-all-ports').checked),
+    port_range: (document.getElementById('adv-port-range') && document.getElementById('adv-port-range').value) || '1-65535',
+    confirm_slow: !!(document.getElementById('adv-confirm-slow') && document.getElementById('adv-confirm-slow').checked),
   };
   // Keep console history across scans — the operator wants to see prior
   // scan output too.  The backend appends a "New scan: ..." divider so
@@ -4233,6 +4243,28 @@ async function startScan() {
 function toggleAdvanced() {
   const adv = document.getElementById('toolbar-adv');
   adv.style.display = adv.style.display === 'none' ? 'flex' : 'none';
+}
+
+// Issue #321: when the operator ticks "Scan ALL Ports (slow)" in the
+// Advanced bar, enable the range + confirm-slow inputs and fire a
+// one-shot toast so they know what they're signing up for.  Un-ticking
+// resets the siblings to disabled + greyed, so a stale "1-49151 /
+// confirm-slow=true" doesn't travel with a subsequent non-all-ports
+// scan.
+function onAllPortsToggle() {
+  const on = !!document.getElementById('adv-all-ports').checked;
+  const range = document.getElementById('adv-port-range');
+  const rangeLabel = document.getElementById('adv-port-range-label');
+  const confirm = document.getElementById('adv-confirm-slow');
+  const confirmLabel = document.getElementById('adv-confirm-slow-label');
+  if (range) { range.disabled = !on; range.style.opacity = on ? '1' : '0.4'; }
+  if (rangeLabel) { rangeLabel.style.opacity = on ? '1' : '0.4'; }
+  if (confirm) { confirm.disabled = !on; confirm.checked = confirm.checked && on; }
+  if (confirmLabel) { confirmLabel.style.opacity = on ? '1' : '0.4'; }
+  if (on && typeof showToast === 'function') {
+    showToast('All-ports scan: ~1-2 min/host on LAN, up to 17 min/host on hardened WAN. ' +
+              'Tick "Confirm Slow" if scanning more than one host.', 'warn');
+  }
 }
 
 let consoleMaximized = false;
@@ -7736,6 +7768,11 @@ function showCtxMenu(e, sid) {
     //     Check GW Vulnerability can run.
     // Only requirement: a host / IP to sweep.
     'standard_scan':    !!(n && (n.hostname || n.ip)),
+    // Issue #321: per-node opt-in exhaustive sweep.  Same gate as
+    // standard_scan (needs a resolvable host); backend applies the
+    // single-host slow-scan math and does NOT trip the multi-host
+    // --confirm-slow gate.
+    'standard_scan_all_ports': !!(n && (n.hostname || n.ip)),
     // ABAP-only AND needs a real credential (verified RFC login or
     // a SAPMAP-created user) — the analyser reads AGR_USERS / UST04
     // via RFC; node.pwned alone (e.g. pwned via GW exploit without
@@ -10586,6 +10623,16 @@ async function ctxAction(action) {
       await api('POST', `node/${sid}/deep_scan`); break;
     case 'standard_scan':
       await api('POST', `node/${sid}/standard_scan`); break;
+    case 'standard_scan_all_ports':
+      // Issue #321: per-node opt-in exhaustive TCP sweep.  Single-host
+      // scan — no multi-host --confirm-slow gate needed, just a
+      // one-shot operator warning so they can bail if they forgot.
+      if (!confirm('Scan ALL 65535 TCP ports on ' + sid + '?\n\n' +
+                   'Budget: ~1-2 min LAN, up to 17 min on hardened WAN.\n' +
+                   'Catches SAP listeners on non-canonical ports (HANA ' +
+                   'XSA 25000, custom ICM remaps).')) break;
+      await api('POST', `node/${sid}/standard_scan`, {all_ports: true});
+      break;
     case 'export_report':
       // Delegates to the top-nav Export Engagement Report flow — same
       // endpoint, same server-side write to loot/reports/.

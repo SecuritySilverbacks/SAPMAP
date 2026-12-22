@@ -1179,6 +1179,34 @@ SAPROUTER_PORT = 3299
 SCC_DEFAULT_PORT = 8443
 
 
+def parse_port_range(spec: str, default=(1, 65535)) -> tuple:
+    """Parse ``"FROM-TO"`` into ``(int, int)`` with lab-safety checks.
+
+    Used by both the CLI (``--port-range``) and the GUI (Advanced-bar
+    port-range field) to turn operator input into the tuple the scanner
+    expects.  Rejects:
+      * reversed ranges (``65535-1``)
+      * non-numeric endpoints
+      * values outside 1..65535 (port 0 is invalid)
+    """
+    if not spec or not str(spec).strip():
+        return default
+    raw = str(spec).strip()
+    if "-" not in raw:
+        raise ValueError(f"port range must be FROM-TO (got {raw!r})")
+    try:
+        lo_s, hi_s = raw.split("-", 1)
+        lo, hi = int(lo_s.strip()), int(hi_s.strip())
+    except ValueError:
+        raise ValueError(f"port range endpoints must be integers "
+                         f"(got {raw!r})")
+    if lo < 1 or hi > 65535:
+        raise ValueError(f"port range {lo}-{hi} outside 1..65535")
+    if lo > hi:
+        raise ValueError(f"port range reversed: {lo} > {hi}")
+    return (lo, hi)
+
+
 def _build_port_list(instance_range, include_hana=False, skip_non_sap=True):
     """Build list of (port, service, instance_nr) tuples for scanning.
 
@@ -1217,10 +1245,219 @@ def _build_port_list(instance_range, include_hana=False, skip_non_sap=True):
     return ports
 
 
+def _build_all_ports_list(port_range=(1, 65535), exclude=None):
+    """Build a de-duplicated (port, "unknown", "XX") list for the
+    exhaustive Pass-3 sweep (issue #321).
+
+    ``exclude`` lets the caller skip ports Pass 1/2 already covered
+    so the full-range sweep does not re-probe them.  Returns a list
+    in the order it was built; callers that want IDS-friendliness
+    shuffle it before pool submission.
+    """
+    lo, hi = port_range
+    skip = set(exclude or ()) | NON_SAP_PORTS
+    return [(p, "unknown", "XX")
+            for p in range(lo, hi + 1) if p not in skip]
+
+
+def _verify_hana_sql(host: str, port: int, timeout: float = 1.0) -> bool:
+    """One-shot HANA SQL initial-handshake probe.
+
+    HANA responds to any TCP client with an ``HdbInitialResponse``
+    frame once we send the 14-byte initial-request magic.  A positive
+    hit means the port is almost certainly a HANA SQL endpoint
+    (either SystemDB 3NN13, indexserver 3NN15, or the XSA dynamic
+    port the operator reported — 25000 on their S/4HANA lab box).
+    Negative on timeout / RST / unexpected bytes.
+
+    Uses the well-documented request layout so we don't need a real
+    HANA client stack: request header byte 0 = \\x00, byte 1 = \\x00,
+    the rest zero-padded to the 14-byte initial-request length.  Any
+    SQL server that replies to this with a non-empty byte string
+    whose first byte is \\xff (HANA initial-response magic) is a
+    confirmed hit.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            # 14-byte HANA initial-request probe.  The wire format is
+            # documented in SAP HANA SQL Command Network Protocol
+            # Reference; all-zero payload is the cheapest handshake
+            # that still elicits the server's version banner.
+            sock.sendall(b"\x00\x00\x00\x00\x00\x00\x00\x00"
+                          b"\x00\x00\x00\x00\x00\x00")
+            buf = sock.recv(8)
+            if not buf:
+                return False
+            # HANA initial response starts with 0xFF 0xFF 0xFF 0xFF
+            # (four 0xFF bytes = protocol version + flags).  Non-SAP
+            # services that happen to respond will almost never emit
+            # this exact prefix.
+            return buf.startswith(b"\xff\xff")
+    except (socket.timeout, OSError):
+        return False
+    except Exception:
+        return False
+
+
+def fingerprint_unknown_port(host: str, port: int,
+                               timeout: float = 1.0,
+                               saprouter: str = ""):
+    """Port-range-aware dispatcher for Pass-3 (all-ports) hits.
+
+    Returns ``(service_label, extra_info_dict)`` on a positive SAP
+    fingerprint, or ``(None, None)`` when the port speaks something
+    non-SAP.  Non-SAP ports collect into the caller's
+    ``extra_tcp_open`` list; only ports with a service label land on
+    the SAPNode.
+
+    Dispatch table per issue #321 plan §2:
+      * <1024              → skip (SAP never listens below 1024 in prod)
+      * 1128-1130          → Host Agent fingerprint
+      * 3200-3299          → DIAG → SAProuter fallback
+      * 3300-3399          → gateway (CPIC)
+      * 4800-4899          → gateway SNC
+      * 7210, 1433, 1521   → generic DB banner (declared, not fingerprinted)
+      * 25000-32767        → HANA SQL → ICM HTTP
+      * 50013,50113,50213,50313,50413 → sapcontrol SOAP
+      * 8080,8443,44300-44399, other TLS-shaped → WD/ICM
+      * Anything else      → one cheap WD/ICM HTTP fingerprint, else
+                             None (classified as non-SAP)
+
+    IMPORTANT: wsRFC Upgrade probing is NEVER fired from here.  A
+    wsRFC probe to a random high port can crash non-SAP daemons and
+    trigger WAF lockouts; wsRFC probing stays gated on prior WD/ICM
+    HTTP fingerprint success elsewhere in the pipeline.
+    """
+    # Reserved + well-known range: never probe
+    if port < 1024:
+        return (None, None)
+
+    # Host Agent (1128/1129/1130)
+    if 1128 <= port <= 1130:
+        # Light fingerprint: TCP connect alone is enough to record it
+        # as a host-agent candidate; real HTTPS fingerprinting runs
+        # in the post-scan phase.
+        return ("saphost_candidate", {"source": "all_ports_pass3"})
+
+    # Dispatcher range — DIAG → SAProuter fallback
+    if 3200 <= port <= 3299:
+        if _verify_sap_diag(host, port, timeout=min(timeout, 2.0)):
+            return ("dispatcher", {"inst": f"{port - 3200:02d}",
+                                     "source": "all_ports_pass3"})
+        if _verify_saprouter(host, port, timeout=min(timeout, 2.0)):
+            return ("saprouter", {"source": "all_ports_pass3"})
+        return (None, None)
+
+    # Gateway range — CPIC startrfc probe
+    if 3300 <= port <= 3399:
+        if _verify_sap_gateway(host, port, timeout=min(timeout, 2.0)):
+            return ("gateway", {"inst": f"{port - 3300:02d}",
+                                 "source": "all_ports_pass3"})
+        return (None, None)
+
+    # Gateway SNC range — same CPIC probe; SNC-enforced gateways
+    # silently drop the plain probe so a False here means "SNC
+    # likely enforced OR port is non-SAP".  For a non-canonical
+    # 48XX port in Pass 3 we require a positive echo before claiming
+    # it — speculative "SNC enforced" tags on random ports would be
+    # too noisy.
+    if 4800 <= port <= 4899:
+        if _verify_sap_gateway(host, port, timeout=min(timeout, 2.0)):
+            return ("gateway_snc_verified",
+                    {"inst": f"{port - 4800:02d}",
+                     "source": "all_ports_pass3"})
+        return (None, None)
+
+    # Fixed DB listeners — declared but not deeply fingerprinted
+    # (the HANA/MSSQL/Oracle fingerprinters live in post-scan
+    # phases and need creds; here we just record the open port).
+    if port in (7210, 1433, 1521):
+        return ("db_candidate", {"source": "all_ports_pass3"})
+
+    # Dynamic / XSA range — try HANA SQL first (where the operator-
+    # reported 25000 would classify), then WD/ICM HTTP.
+    if 25000 <= port <= 32767:
+        if _verify_hana_sql(host, port, timeout=min(timeout, 1.0)):
+            return ("hana_sql", {"source": "all_ports_pass3",
+                                   "note": "non-canonical HANA port"})
+        # Fall through to generic WD/ICM check below.
+
+    # sapcontrol SOAP (fixed per-instance ports 5NN13)
+    if port in (50013, 50113, 50213, 50313, 50413):
+        return ("sapcontrol", {"inst": f"{(port - 50013) // 100:02d}",
+                                 "source": "all_ports_pass3"})
+
+    # ICM / WD range — TLS-biased fingerprint with scheme fallback.
+    # Also catches the "else" branch for 25000-32767 that didn't hit
+    # HANA SQL above.  TLS-first for ports commonly associated with
+    # HTTPS; HTTP-first otherwise.  Non-SAP banners (nginx / apache /
+    # etc.) short-circuit inside the fallback helper.
+    https_first = port in (443, 8443, 44300) or 44300 <= port <= 44399
+    try:
+        wd_info, _ = fingerprint_wd_with_scheme_fallback(
+            host, port, is_https_first=https_first,
+            timeout=min(timeout, 2.0), saprouter=saprouter)
+    except Exception:
+        wd_info = {}
+    if wd_info and wd_info.get("is_wd") is True:
+        return ("wd_candidate", {"source": "all_ports_pass3",
+                                   "fingerprint": wd_info})
+    if wd_info and wd_info.get("is_sap_icm") is True:
+        return ("icm_candidate", {"source": "all_ports_pass3",
+                                    "fingerprint": wd_info})
+
+    # Nothing matched — non-SAP port.
+    return (None, None)
+
+
+def _progress_ticker(label: str, host: str, state: dict,
+                       cancel_event: threading.Event):
+    """Rate-based progress printer for Pass 3 (all-ports).
+
+    Runs as a daemon thread.  Prints a progress line every 2s if the
+    probe count advanced, a heartbeat every 30s if nothing changed
+    (silently-filtered host).  Stops when ``state['done']`` reaches
+    ``state['total']`` or ``cancel_event`` fires.
+
+    ``state`` is a shared dict mutated by the main scan loop:
+      ``{"done": int, "total": int, "hits": int, "t0": float}``
+    """
+    last_done = -1
+    last_change_t = time.time()
+    while True:
+        if cancel_event and cancel_event.is_set():
+            return
+        done = state.get("done", 0)
+        total = state.get("total", 0)
+        if total and done >= total:
+            return
+        now = time.time()
+        if done != last_done:
+            rate = done / max(now - state.get("t0", now), 0.1)
+            remaining = max(total - done, 0)
+            eta_s = int(remaining / max(rate, 1.0))
+            print(f"[*]   {host}: {label}: {done}/{total} probed, "
+                  f"{state.get('hits', 0)} open, "
+                  f"{int(rate)}/s, ETA {eta_s // 60}m{eta_s % 60:02d}s")
+            last_done = done
+            last_change_t = now
+        elif now - last_change_t > 30.0:
+            print(f"[*]   {host}: {label}: heartbeat — "
+                  f"{done}/{total} probed, no new hits in 30s "
+                  f"(silently-filtered host?)")
+            last_change_t = now
+        time.sleep(2.0)
+
+
 def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
                    timeout: float = DEFAULT_TIMEOUT, threads: int = DEFAULT_THREADS,
                    cancel_event: threading.Event = None,
-                   skip_quick_check: bool = False) -> dict:
+                   skip_quick_check: bool = False,
+                   all_ports: bool = False,
+                   port_range: tuple = (1, 65535),
+                   all_ports_timeout: float = 1.0,
+                   all_ports_threads: int = 64) -> dict:
     """Fast scan a single host for SAP ports.
 
     Two-pass approach:
@@ -1754,6 +1991,96 @@ def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
                     print(f"[*]   {host}:{port:<6} no SAP echo on plain "
                           f"probe — SNC likely enforced, kept as gateway_snc")
 
+    # ---------------------------------------------------------------
+    # Pass 3 — opt-in exhaustive all-ports sweep (issue #321)
+    # ---------------------------------------------------------------
+    # Default OFF.  Runs AFTER Pass 1/2 so canonical SAP ports are
+    # already classified; this pass covers the configurable port
+    # range MINUS the ports Pass 1/2 just probed.
+    #
+    # Separate thread pool + timeout from the canonical pass so a
+    # ~65k-port sweep on a hardened WAN target doesn't block the
+    # operator for hours on the 3s canonical timeout.
+    #
+    # Hits are dispatched through ``fingerprint_unknown_port``; SAP-
+    # classified hits land in ``result["open_ports"]`` under the
+    # matched service label, non-SAP hits collect into the new
+    # ``result["extra_tcp_open"]`` list (surfaced as a single INFO
+    # finding by _build_nodes_from_fast_scan, not stored per-port).
+    if all_ports and not _cancelled():
+        already_probed = set(result["open_ports"].keys())
+        # Build the port list; shuffle for IDS-friendliness so a
+        # firewall's "sequential SYN = port scan" heuristic doesn't
+        # trip on us (reported Mac→W74 scanning case on Windows
+        # Firewall).
+        pass3_ports = _build_all_ports_list(port_range, exclude=already_probed)
+        import random
+        random.shuffle(pass3_ports)
+        total3 = len(pass3_ports)
+        result.setdefault("extra_tcp_open", [])
+
+        # Shared state for the progress ticker daemon
+        ticker_state = {"done": 0, "total": total3, "hits": 0,
+                        "t0": time.time()}
+        ticker = threading.Thread(
+            target=_progress_ticker,
+            args=("Pass 3 (all-ports)", host, ticker_state, cancel_event),
+            daemon=True,
+        )
+        ticker.start()
+
+        lo, hi = port_range
+        print(f"[*] {host}: Pass 3 (all-ports): scanning {total3} TCP "
+              f"ports in {lo}-{hi} ({all_ports_threads} threads, "
+              f"timeout {all_ports_timeout}s per probe) ...")
+        t_pass3 = time.time()
+        pass3_hits = 0
+
+        def _probe3(args):
+            port, _svc, _inst = args
+            if _cancelled():
+                return None
+            if _scan_port(host, port, all_ports_timeout):
+                return port
+            return None
+
+        with ThreadPoolExecutor(max_workers=all_ports_threads) as ex3:
+            futures = [ex3.submit(_probe3, a) for a in pass3_ports]
+            for f in as_completed(futures):
+                # Inner-loop cancel check — a GUI Stop takes effect in
+                # ≤1 all_ports_timeout (default 1s) instead of
+                # waiting for the full pool to drain.
+                if _cancelled():
+                    break
+                ticker_state["done"] = ticker_state.get("done", 0) + 1
+                port = f.result()
+                if port is None:
+                    continue
+                # Dispatch through the port-range-aware fingerprinter
+                svc, extra = fingerprint_unknown_port(
+                    host, port, timeout=all_ports_timeout)
+                if svc is None:
+                    # Non-SAP port — log + remember, but don't store
+                    result["extra_tcp_open"].append(port)
+                    print(f"[-]   {host}:{port:<6} OPEN (non-SAP; "
+                          f"added to extra_tcp_open)")
+                    continue
+                pass3_hits += 1
+                ticker_state["hits"] = pass3_hits
+                inst = (extra or {}).get("inst", "XX")
+                result["open_ports"][port] = {
+                    "service": svc,
+                    "instance_nr": inst,
+                }
+                result["has_sap"] = True
+                print(f"[+]   {host}:{port:<6} OPEN  ({svc}, inst {inst}) "
+                      f"[Pass 3 — non-canonical SAP]")
+
+        ticker_state["done"] = ticker_state["total"]  # stop ticker
+        print(f"[*] {host}: Pass 3 done in {time.time() - t_pass3:.1f}s "
+              f"— {pass3_hits} SAP port(s) + "
+              f"{len(result['extra_tcp_open'])} non-SAP open port(s)")
+
     return result
 
 
@@ -1761,7 +2088,11 @@ def fast_scan_network(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RA
                       timeout: float = DEFAULT_TIMEOUT, threads: int = DEFAULT_THREADS,
                       cancel_event: threading.Event = None,
                       progress_callback=None, skip_alive: bool = False,
-                      concurrent_hosts: int = 5, port_timeout: float = 3.0) -> list:
+                      concurrent_hosts: int = 5, port_timeout: float = 3.0,
+                      all_ports: bool = False,
+                      port_range: tuple = (1, 65535),
+                      all_ports_timeout: float = 1.0,
+                      all_ports_threads: int = 64) -> list:
     """Fast scan multiple hosts for SAP systems.
 
     Three-stage approach for speed:
@@ -1789,6 +2120,19 @@ def fast_scan_network(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RA
           f"(instances {instance_range[0]:02d}-{instance_range[1]:02d}, "
           f"dispatcher 32XX)")
     print(f"[*] Timeout: {timeout}s, Threads: {threads}")
+    if all_ports:
+        lo, hi = port_range
+        print(f"[*] === ALL-PORTS SCAN ENABLED (issue #321) ===")
+        print(f"[*] Port range {lo}-{hi} ({hi - lo + 1} ports/host)")
+        print(f"[*] Per-host threads {all_ports_threads}, "
+              f"timeout {all_ports_timeout}s per probe")
+        # Fast-LAN reality is ~60-90s/host; worst-case all-filter is
+        # (hi-lo+1) / threads * timeout.  Give operator the math.
+        eta_worst = ((hi - lo + 1) / max(all_ports_threads, 1)
+                      * all_ports_timeout)
+        print(f"[*] ETA ~{int(eta_worst // 60)}m/host worst case "
+              f"(all-filter); ~1-2 min/host on a fast LAN")
+        print(f"[*] Pass 3 runs AFTER canonical Pass 1 + 2")
 
     scan_start = time.time()
 
@@ -1830,6 +2174,17 @@ def fast_scan_network(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RA
     max_parallel = max(concurrent_hosts, 1)
     if host_count <= 10:
         max_parallel = min(max_parallel, 2)
+    # All-ports mode auto-drops concurrent_hosts from the default 5 to
+    # 1 — a /24 × 5-concurrent × 64-per-host would exhaust the client's
+    # ephemeral-port pool AND flat-line any IDS between us and the
+    # target.  Sequential hosts also keep the SOC footprint linear
+    # instead of five-overlapping-SYN-floods.  Operators can re-raise
+    # by explicitly overriding concurrent_hosts in the config.
+    if all_ports and concurrent_hosts == 5:   # default sentinel
+        max_parallel = 1
+        print(f"[*] All-ports mode: concurrent_hosts auto-dropped "
+              f"5 → 1 for IDS-friendliness (override with explicit "
+              f"--concurrent-hosts N)")
     # Single-target port scan: firing 20 concurrent connect_ex against the
     # same host burns through the client's ephemeral-port pool and trips
     # kernel-level SYN rate-limiting on macOS (BSD net stack).  Operator
@@ -1849,7 +2204,10 @@ def fast_scan_network(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RA
             return
         print(f"[*]   [{idx+1}/{host_count}] Scanning {host} ...")
         r = fast_scan_host(host, instance_range, port_timeout, port_threads,
-                           cancel_event, skip_quick_check=(host_count <= 10))
+                           cancel_event, skip_quick_check=(host_count <= 10),
+                           all_ports=all_ports, port_range=port_range,
+                           all_ports_timeout=all_ports_timeout,
+                           all_ports_threads=all_ports_threads)
         if cancel_event and cancel_event.is_set():
             return
         with completed_lock:
@@ -7489,7 +7847,11 @@ def discover_systems(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RAN
                      node_callback=None,
                      scc_callback=None,
                      hostcontrol_callback=None,
-                     scc_probe_default_creds: bool = False) -> list:
+                     scc_probe_default_creds: bool = False,
+                     all_ports: bool = False,
+                     port_range: tuple = (1, 65535),
+                     all_ports_timeout: float = 1.0,
+                     all_ports_threads: int = 64) -> list:
     """Main entry point: discover SAP systems on the network.
 
     Args:
@@ -7537,6 +7899,9 @@ def discover_systems(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RAN
             skip_alive=skip_alive,
             concurrent_hosts=concurrent_hosts,
             port_timeout=port_timeout,
+            all_ports=all_ports, port_range=port_range,
+            all_ports_timeout=all_ports_timeout,
+            all_ports_threads=all_ports_threads,
         )
 
         if not scan_results:
@@ -7628,6 +7993,11 @@ def discover_systems(targets: list, instance_range: tuple = DEFAULT_INSTANCE_RAN
             print(f"")
     else:
         # Deep scan: use SAPology if available
+        if all_ports:
+            print(f"[*] NOTE: --all-ports is ignored in deep mode — "
+                  f"SAPology already scans its own full port set.  "
+                  f"Use --fast --all-ports to combine the canonical "
+                  f"scan with the exhaustive Pass 3.")
         _fallback_reason = None
         try:
             import SAPology

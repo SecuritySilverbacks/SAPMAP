@@ -3015,6 +3015,23 @@ class SAPMAPApi:
             alive_timeout = config.get("alive_timeout", 0.5)
             skip_alive = config.get("skip_alive", False)
             scc_probe_default_creds = bool(config.get("scc_probe_default_creds", False))
+            # Issue #321: opt-in exhaustive TCP sweep (Pass 3 after
+            # canonical Pass 1/2).  Default OFF.
+            all_ports = bool(config.get("all_ports", False))
+            port_range_spec = config.get("port_range", "1-65535")
+            confirm_slow = bool(config.get("confirm_slow", False))
+            all_ports_timeout = float(config.get("all_ports_timeout", 1.0))
+            all_ports_threads = int(config.get("all_ports_threads", 64))
+            port_range = (1, 65535)
+            if all_ports:
+                try:
+                    port_range = sapmap_scanner.parse_port_range(port_range_spec)
+                except ValueError as e:
+                    print(f"[-] Advanced: port_range invalid — {e}")
+                    self.scan_state = "error"
+                    self.scan_error = f"invalid port_range: {e}"
+                    self.scan_running = False
+                    return
 
             # Pass advanced params via module-level config
             sapmap_scanner.ALIVE_TIMEOUT = alive_timeout
@@ -3045,6 +3062,37 @@ class SAPMAPApi:
                                          detail="no valid targets")
                 return
 
+            # Issue #321 lab-safety gates for --all-ports from the GUI.
+            if all_ports:
+                from sapmap_config import (
+                    ALL_PORTS_SLOW_SCAN_PER_HOST_CAP_S,
+                    ALL_PORTS_LARGE_SCOPE_HOST_CAP)
+                if len(targets) >= ALL_PORTS_LARGE_SCOPE_HOST_CAP:
+                    err = (f"All-ports scan against {len(targets)} targets "
+                           f"(/24+) refused — enable --allow-large-scope "
+                           f"via the Advanced bar (not yet exposed in "
+                           f"v1; use the CLI for /24+ scans).")
+                    print(f"[-] {err}")
+                    self.scan_state = "error"
+                    self.scan_error = err
+                    self.scan_running = False
+                    return
+                lo_p, hi_p = port_range
+                est_per_host = ((hi_p - lo_p + 1) / max(all_ports_threads, 1)
+                                 * all_ports_timeout)
+                if (len(targets) > 1
+                    and est_per_host > ALL_PORTS_SLOW_SCAN_PER_HOST_CAP_S
+                    and not confirm_slow):
+                    err = (f"All-ports multi-host scan has ETA "
+                           f"~{int(est_per_host // 60)} min/host × "
+                           f"{len(targets)} hosts; refused without "
+                           f"Advanced → 'Confirm Slow'.")
+                    print(f"[-] {err}")
+                    self.scan_state = "error"
+                    self.scan_error = err
+                    self.scan_running = False
+                    return
+
             self.state.scan_config = config
 
             nodes = sapmap_scanner.discover_systems(
@@ -3062,6 +3110,10 @@ class SAPMAPApi:
                 scc_callback=lambda scc: self.state.scc_nodes.update({scc.host: scc}),
                 hostcontrol_callback=lambda hc: self.state.upsert_host_control_node(hc),
                 scc_probe_default_creds=scc_probe_default_creds,
+                all_ports=all_ports,
+                port_range=port_range,
+                all_ports_timeout=all_ports_timeout,
+                all_ports_threads=all_ports_threads,
             )
 
             # Add any nodes that weren't already added via callback (e.g. deep mode)
@@ -7861,10 +7913,14 @@ def create_app(api: SAPMAPApi) -> Bottle:
         _bg(f"{sid}:deep_scan", "Deep Scan", _run)
         return json.dumps({"status": "started"})
 
-    def _kick_standard_scan(sid: str) -> bool:
+    def _kick_standard_scan(sid: str, all_ports: bool = False) -> bool:
         """Fire the standard discovery sweep against the host of the
         SAPNode `sid`.  Returns True when a background task was
         actually scheduled.
+
+        Issue #321: ``all_ports=True`` also runs the exhaustive
+        1-65535 TCP sweep after the canonical Pass 1 + 2.  Single-host
+        scope, so no multi-host --confirm-slow gate fires.
 
         Two modes, picked automatically from the node's discovery
         flags:
@@ -8014,6 +8070,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     scc_callback=lambda s: api.state.scc_nodes.update(
                         {s.host: s}),
                     hostcontrol_callback=lambda hc: api.state.upsert_host_control_node(hc),
+                    # Issue #321 — per-node opt-in exhaustive sweep
+                    all_ports=all_ports,
                 )
             except Exception as e:
                 print(f"[-] Standard scan failed on {host}: {e}")
@@ -8105,10 +8163,14 @@ def create_app(api: SAPMAPApi) -> Bottle:
         if not host:
             return json.dumps({"error":
                 f"Node {sid} has no ip / hostname to scan"})
-        if not _kick_standard_scan(sid):
+        # Issue #321: per-node opt-in exhaustive sweep.
+        body = request.json or {}
+        all_ports = bool(body.get("all_ports", False))
+        if not _kick_standard_scan(sid, all_ports=all_ports):
             return json.dumps({"error":
                 f"Could not schedule scan for {sid}"})
-        return json.dumps({"status": "started"})
+        return json.dumps({"status": "started",
+                            "all_ports": all_ports})
 
     @app.route("/api/node/<sid>/verify_pp_impersonation", method="POST")
     def node_verify_pp(sid):
