@@ -183,17 +183,21 @@ def _open_socket(host: str, port: int, *, use_tls: bool, verify_tls: bool,
         s.connect((host, port))
 
     if use_tls:
-        if verify_tls:
-            try:
-                import certifi
-                ctx = ssl.create_default_context(cafile=certifi.where())
-            except ImportError:
-                ctx = ssl.create_default_context()
-        else:
-            ctx = ssl._create_unverified_context()  # noqa: SLF001
-            logger.warning("SICF enum: TLS verification disabled for "
-                            "%s:%d — LAB ONLY", host, port)
+        # Wrap the WHOLE TLS block (context creation + wrap) in a
+        # single try/except so a failure in ctx creation (bad cafile,
+        # stdlib SSL init error) also releases the SAProuter semaphore
+        # — not just a wrap_socket failure.  Review HIGH #2.
         try:
+            if verify_tls:
+                try:
+                    import certifi
+                    ctx = ssl.create_default_context(cafile=certifi.where())
+                except ImportError:
+                    ctx = ssl.create_default_context()
+            else:
+                ctx = ssl._create_unverified_context()  # noqa: SLF001
+                logger.warning("SICF enum: TLS verification disabled "
+                                "for %s:%d — LAB ONLY", host, port)
             s = ctx.wrap_socket(s, server_hostname=host)
         except Exception:
             try:
@@ -329,7 +333,10 @@ def _http_do(method: str, host: str, port: int, path: str, *,
     except OSError as e:
         if error_bucket is not None:
             error_bucket["send_recv"] = f"{type(e).__name__}: {e}"
-        _close_socket(s, tunnel_held)
+        # DO NOT call _close_socket here — the `finally` below handles
+        # cleanup.  Two closes would release the SAProuter semaphore
+        # twice, inflating the Semaphore(8) cap.  Review HIGH #1
+        # (regression against the old self-clearing _close_socket).
         logger.debug("SICF enum: send/recv failed %s:%d%s — %s",
                       host, port, path, e)
         return None

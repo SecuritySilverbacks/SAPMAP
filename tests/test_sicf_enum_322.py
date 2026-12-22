@@ -965,6 +965,142 @@ def test_diagnose_baseline_failure_text():
     assert "wrong" in text.lower() or "protocol" in text.lower()
 
 
+def test_http_do_happy_path_returns_parsed_response(monkeypatch):
+    """Behavioural pin for the fix (not just a source-text pin).  With
+    a mocked _open_socket returning (FakeSock, False) and a canned
+    HTTP/1.1 200 response, _http_do must return a dict with status 200
+    + the correct parsed Server/Length/body-hash.
+
+    Pins the regression gap caught by the adversarial review: the
+    inspect.getsource pin alone catches string renames but would miss
+    a future refactor that re-breaks plain-HTTP (e.g. re-introducing
+    an attribute assignment via a different variable name).
+    """
+    class _FakeSock:
+        def __init__(self):
+            self._sent = b""
+            self._rpos = 0
+            self._resp = (b"HTTP/1.1 200 OK\r\n"
+                            b"Server: SAP NetWeaver\r\n"
+                            b"Content-Length: 7\r\n\r\n"
+                            b"hello!\n")
+        def sendall(self, data):
+            self._sent += data
+        def recv(self, n):
+            if self._rpos >= len(self._resp):
+                return b""
+            chunk = self._resp[self._rpos:self._rpos + n]
+            self._rpos += len(chunk)
+            return chunk
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_FakeSock(), False))
+    r = sap_sicf_enum._http_do("GET", "h", 8080, "/sap/public/info",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="")
+    assert r is not None, (
+        "regression gap from review: _http_do on a plain-HTTP mock "
+        "must return a dict, not None.  If this fails, a refactor "
+        "has re-broken the plain-HTTP path.")
+    assert r["status_code"] == 200
+    assert r["server"] == "SAP NetWeaver"
+    assert r["content_length"] == 7
+    assert len(r["body_prefix_hash"]) == 16
+
+
+def test_http_do_oserror_does_not_double_release_semaphore(monkeypatch):
+    """Review HIGH #1: send/recv OSError path calls _close_socket
+    EXACTLY ONCE (in finally), not twice.  Pre-fix regression: the
+    except OSError block also closed, releasing the SAProuter
+    semaphore a second time and inflating the Semaphore(8) cap on
+    intermittent-error tunnelled scans.
+    """
+    close_calls: list = []
+
+    def _spy_close(s, tunnel_held):
+        close_calls.append(bool(tunnel_held))
+
+    class _ExplodeSock:
+        def sendall(self, _):
+            raise ConnectionResetError(54, "Connection reset by peer")
+        def recv(self, _):
+            raise ConnectionResetError(54, "Connection reset by peer")
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_ExplodeSock(), True))
+    monkeypatch.setattr(sap_sicf_enum, "_close_socket", _spy_close)
+    r = sap_sicf_enum._http_do("GET", "h", 443, "/x",
+                                 use_tls=True, verify_tls=True,
+                                 timeout=1.0, saprouter="r/H/x/S/3299")
+    assert r is None
+    assert len(close_calls) == 1, (
+        f"_close_socket must be called EXACTLY ONCE on send/recv OSError, "
+        f"got {len(close_calls)} calls (double-release would inflate "
+        f"the SAProuter semaphore cap)")
+    assert close_calls[0] is True, (
+        "the tunnel_held flag must flow through unchanged — the finally "
+        "block uses it to decide whether to release the semaphore")
+
+
+def test_open_socket_releases_semaphore_on_tls_ctx_creation_failure(monkeypatch):
+    """Review MEDIUM: if ssl.create_default_context raises BEFORE the
+    wrap_socket call (bad cafile, stdlib SSL init), the SAProuter
+    semaphore must be released.  Pre-fix the try/except only covered
+    wrap_socket, so ctx-creation errors leaked the slot forever.
+    """
+    # Mock connect_through_saprouter so it succeeds
+    class _FakeSock:
+        def close(self): pass
+    import sys as _sys
+    fake_saprouter = type(_sys)("sap_saprouter")
+    fake_saprouter.connect_through_saprouter = lambda *a, **kw: _FakeSock()
+    monkeypatch.setitem(_sys.modules, "sap_saprouter", fake_saprouter)
+
+    # Snapshot semaphore BEFORE the test — must match AFTER
+    sem = sap_sicf_enum._SAPROUTER_TUNNEL_SEM
+    # Drain and re-fill so we know the baseline
+    drained = []
+    while sem.acquire(blocking=False):
+        drained.append(True)
+    try:
+        # Re-fill to 8 (the module cap)
+        for _ in range(8):
+            sem.release()
+
+        # Force ssl.create_default_context to raise
+        def boom_ctx(*a, **kw):
+            raise OSError("certifi.where() bad path")
+        monkeypatch.setattr(ssl, "create_default_context", boom_ctx)
+
+        # Call with use_tls=True + saprouter — the semaphore path.
+        # Expect: raise OSError, semaphore AT the baseline count.
+        with pytest.raises(OSError):
+            sap_sicf_enum._open_socket(
+                "h", 443, use_tls=True, verify_tls=True,
+                timeout=1.0, saprouter="r/H/x/S/3299")
+
+        # Semaphore must still allow 8 acquires (no leak).
+        recovered = []
+        for _ in range(8):
+            got = sem.acquire(blocking=False)
+            recovered.append(got)
+        assert all(recovered), (
+            "SAProuter semaphore leaked on TLS ctx-creation failure — "
+            "slot was never released")
+        # 9th must block
+        assert not sem.acquire(blocking=False)
+        # Clean up — put the baseline back
+        for _ in range(8):
+            sem.release()
+    finally:
+        # Restore the drained slots so subsequent tests see the cap
+        pass
+
+
 def test_scan_one_port_renders_baseline_diagnostic(capsys, monkeypatch):
     """When every baseline probe TLS-verify fails, the per-port log
     must include the actionable 'Verify TLS' hint."""
