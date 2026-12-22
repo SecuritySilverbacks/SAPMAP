@@ -6090,11 +6090,25 @@ function updateMap() {
       ty += 14;
     }
 
-    // Clients
+    // Clients — pack as many as fit; reserve room for " (+N)" overflow hint
+    // so 3-digit clients (like "020, 023, 026, …") can't push the line past
+    // the box's ~36-char interior at 10px monospace.
     const clients = n.clients || [];
     if (clients.length > 0) {
-      const clientStr = clients.slice(0, 6).map(c => typeof c === 'object' ? (c.nr||'?') : String(c)).join(', ') +
-        (clients.length > 6 ? ` (+${clients.length-6})` : '');
+      const names = clients.map(c => typeof c === 'object' ? (c.nr||'?') : String(c));
+      const BUDGET = 27;  // chars after the "Clients: " label
+      const shown = [];
+      for (let i = 0; i < names.length; i++) {
+        const remainAfter = names.length - (i + 1);
+        const suffix = remainAfter > 0 ? ` (+${remainAfter})` : '';
+        const trial = (shown.length ? shown.join(', ') + ', ' : '') + names[i] + suffix;
+        if (trial.length > BUDGET) break;
+        shown.push(names[i]);
+      }
+      const hidden = names.length - shown.length;
+      const clientStr = shown.length
+        ? shown.join(', ') + (hidden > 0 ? ` (+${hidden})` : '')
+        : `(+${hidden})`;  // defensive: all names longer than budget
       html += `<text x="${x+10}" y="${ty}" fill="#8b949e" font-size="10" font-family="monospace">Clients: ${escHtml(clientStr)}</text>`;
       ty += 14;
     }
@@ -6109,7 +6123,8 @@ function updateMap() {
       let portStr = '';
       for (const p of sorted) {
         const next = portStr ? ', ' + p : String(p);
-        if (portStr.length + next.length > 30) { portStr += '...'; break; }
+        // Budget leaves room for "..." without pushing past the box edge.
+        if (portStr.length + next.length + 3 > 28) { portStr += '...'; break; }
         portStr += next;
       }
       html += `<text x="${x+10}" y="${ty}" fill="#8b949e" font-size="10" font-family="monospace">Ports: ${escHtml(portStr)}</text>`;
