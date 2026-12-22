@@ -416,6 +416,33 @@ DEFAULT_TIMEOUT = 3     # seconds
 DEFAULT_POLL_INTERVAL = 3
 DEFAULT_MAX_POLL_ATTEMPTS = 40
 
+# ---------------------------------------------------------------------------
+# All-ports scan defaults (issue #321)
+# ---------------------------------------------------------------------------
+# Opt-in exhaustive TCP sweep that complements the canonical Fast /
+# Deep scans.  Catches SAP listeners on non-canonical ports (HANA XSA
+# on 25000, operator-renumbered ICM, custom sapstartsrv ranges,
+# SAProuter on non-3299).  Strictly additive: default OFF everywhere,
+# never fires unless the operator explicitly opts in via CLI
+# (--all-ports), GUI (Advanced-bar checkbox), or scripted scenario
+# (all_ports: true YAML key).
+
+ALL_PORTS_DEFAULT_RANGE = (1, 65535)
+ALL_PORTS_DEFAULT_THREADS = 64      # vs. DEFAULT_THREADS=20; nmap -T4 equivalent
+ALL_PORTS_DEFAULT_TIMEOUT = 1.0     # vs. DEFAULT_TIMEOUT=3; 1s connect budget
+
+# Lab-safety: multi-host scans whose ETA exceeds this per-host cap
+# refuse to start unless the operator passes --confirm-slow (CLI) or
+# ticks the GUI consent checkbox.  15 min/host × /24 would otherwise
+# wedge for 64 hours.
+ALL_PORTS_SLOW_SCAN_PER_HOST_CAP_S = 900   # 15 min
+
+# Target-scope gate: refuse --all-ports against /16 or larger
+# expansion unless --allow-large-scope is also set.  Prevents
+# accidental "scan all of 10.0.0.0/8" footguns.
+ALL_PORTS_LARGE_SCOPE_HOST_CAP = 256        # /24
+
+
 # Fast scan: only these port patterns.
 #
 # Derived from the canonical port scheme — the single source of truth

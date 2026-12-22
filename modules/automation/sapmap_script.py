@@ -317,11 +317,29 @@ def _map_step(step: dict) -> tuple:
         }, True)
 
     if action == "scan":
-        return ("POST", "/api/scan/start", {
+        body = {
             "targets": step.get("targets", ""),
             "scan_mode": step.get("mode", "fast"),
             "concurrent_hosts": step.get("concurrent_hosts", 5),
-        }, True)
+        }
+        # Issue #321 — opt-in exhaustive TCP sweep.  Scripted scenarios
+        # that want the full-range pass set ``all_ports: true`` (+
+        # optional ``port_range`` / ``confirm_slow``) alongside the
+        # existing scan keys.  Keys are only emitted when the YAML
+        # actually carries them, so existing scenarios stay
+        # byte-for-byte identical in the POST body.
+        if "all_ports" in step:
+            body["all_ports"] = bool(step.get("all_ports", False))
+        if "port_range" in step:
+            body["port_range"] = str(step.get("port_range", "1-65535"))
+        if "confirm_slow" in step:
+            body["confirm_slow"] = bool(step.get("confirm_slow", False))
+        if "all_ports_threads" in step:
+            body["all_ports_threads"] = int(step.get("all_ports_threads", 64))
+        if "all_ports_timeout" in step:
+            body["all_ports_timeout"] = float(
+                step.get("all_ports_timeout", 1.0))
+        return ("POST", "/api/scan/start", body, True)
 
     if action == "impact_show":
         return ("IMPACT_SHOW", "", target, False)

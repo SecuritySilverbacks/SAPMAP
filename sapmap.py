@@ -230,6 +230,46 @@ def main():
                         help="Fast scan mode (default)")
     parser.add_argument("--deep", action="store_true",
                         help="Deep scan mode (full SAPology)")
+    # ------------------------------------------------------------------
+    # Opt-in exhaustive sweep (issue #321)
+    # ------------------------------------------------------------------
+    parser.add_argument("--all-ports", action="store_true",
+                        dest="all_ports",
+                        help="Probe every TCP port 1-65535 on each host "
+                             "instead of the canonical SAP port set "
+                             "(default: canonical only, ~431 ports/host). "
+                             "Catches SAP listeners on non-standard ports "
+                             "(HANA XSA 25000, custom ICM remaps, "
+                             "operator-renumbered sapstartsrv). Much "
+                             "slower — budget ~1 min/host on a fast LAN, "
+                             "multiple hours on a slow WAN. Pair with "
+                             "--confirm-slow when scanning multiple hosts.")
+    parser.add_argument("--port-range", metavar="FROM-TO", default="",
+                        dest="port_range",
+                        help="Port range for --all-ports (default: "
+                             "1-65535). Try 1-49151 to skip the "
+                             "IANA-dynamic/ephemeral range for IDS "
+                             "friendliness.")
+    parser.add_argument("--confirm-slow", action="store_true",
+                        dest="confirm_slow",
+                        help="Acknowledge that an --all-ports scan may "
+                             "take multiple hours. Required when ETA > "
+                             "15 min/host over multiple hosts.")
+    parser.add_argument("--allow-large-scope", action="store_true",
+                        dest="allow_large_scope",
+                        help="Required when --all-ports targets /16 or "
+                             "larger (256+ hosts). Without this, SAPMAP "
+                             "refuses the scan up front.")
+    parser.add_argument("--all-ports-threads", type=int, default=64,
+                        dest="all_ports_threads",
+                        help="Per-host thread count for --all-ports (vs. "
+                             "20 canonical). Default 64; drop to 16 on "
+                             "hair-trigger IDS.")
+    parser.add_argument("--all-ports-timeout", type=float, default=1.0,
+                        dest="all_ports_timeout",
+                        help="Per-probe TCP timeout for --all-ports "
+                             "(vs. 3s canonical). Default 1.0s; raise "
+                             "on high-latency WAN.")
     parser.add_argument("--script", metavar="FILE",
                         help="Run a scripted scenario (YAML/JSON) with GUI visualization")
     parser.add_argument("--confirm", action="store_true",
@@ -767,6 +807,40 @@ def _cli_scan(api, args):
         sys.exit(1)
 
     fast_mode = not args.deep
+
+    # Parse --port-range + enforce the lab-safety gates for --all-ports.
+    port_range = (1, 65535)
+    if getattr(args, "all_ports", False):
+        from sapmap_scanner import parse_port_range
+        try:
+            port_range = parse_port_range(getattr(args, "port_range", ""))
+        except ValueError as e:
+            print(f"[-] --port-range invalid: {e}")
+            sys.exit(2)
+        # --allow-large-scope gate: /16+ expansion refused up front.
+        if len(targets) >= 256 and not getattr(args, "allow_large_scope", False):
+            print(f"[-] --all-ports against {len(targets)} targets (/24+) "
+                  f"refused without --allow-large-scope.  A /16 full-port "
+                  f"scan is roughly {len(targets) * 60}s worst case on a "
+                  f"fast LAN — explicitly opt in if you really want this.")
+            sys.exit(2)
+        # --confirm-slow gate: multi-host when per-host ETA > cap.
+        lo, hi = port_range
+        est_per_host = ((hi - lo + 1) / max(args.all_ports_threads, 1)
+                         * args.all_ports_timeout)
+        from sapmap_config import ALL_PORTS_SLOW_SCAN_PER_HOST_CAP_S
+        if (len(targets) > 1
+            and est_per_host > ALL_PORTS_SLOW_SCAN_PER_HOST_CAP_S
+            and not args.confirm_slow):
+            print(f"[-] --all-ports multi-host scan has ETA "
+                  f"~{int(est_per_host // 60)} min/host × "
+                  f"{len(targets)} hosts; refused without "
+                  f"--confirm-slow.  Consider raising "
+                  f"--all-ports-threads (currently "
+                  f"{args.all_ports_threads}) or narrowing "
+                  f"--port-range.")
+            sys.exit(2)
+
     # Route SCC + SAP(Host)Control (#91) entities into state via callbacks —
     # they are delivered ONLY through these callbacks, never the return value,
     # so a CLI scan without them would silently drop them (and, post-#91, lose
@@ -779,6 +853,10 @@ def _cli_scan(api, args):
         scc_callback=lambda scc: api.state.scc_nodes.update({scc.host: scc}),
         hostcontrol_callback=lambda hc: api.state.host_control_nodes.update(
             {hc.host: hc}),
+        all_ports=getattr(args, "all_ports", False),
+        port_range=port_range,
+        all_ports_timeout=getattr(args, "all_ports_timeout", 1.0),
+        all_ports_threads=getattr(args, "all_ports_threads", 64),
     )
 
     for node in nodes:
