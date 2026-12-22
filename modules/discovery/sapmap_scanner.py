@@ -1261,39 +1261,56 @@ def _build_all_ports_list(port_range=(1, 65535), exclude=None):
 
 
 def _verify_hana_sql(host: str, port: int, timeout: float = 1.0) -> bool:
-    """One-shot HANA SQL initial-handshake probe.
+    """One-shot HANA SQL initial-handshake probe — UNRELIABLE IN
+    PRACTICE, retained only for operators who want to call it
+    directly from scripts.
 
-    HANA responds to any TCP client with an ``HdbInitialResponse``
-    frame once we send the 14-byte initial-request magic.  A positive
-    hit means the port is almost certainly a HANA SQL endpoint
-    (either SystemDB 3NN13, indexserver 3NN15, or the XSA dynamic
-    port the operator reported — 25000 on their S/4HANA lab box).
-    Negative on timeout / RST / unexpected bytes.
+    Live-verified against a real S/4HANA 758 kernel-916 box (port
+    30213 / 30215): HANA sends TCP RST on BOTH the pyhdb-documented
+    initial-request bytes (``\\xff\\xff\\xff\\xff\\x04\\x14\\x00\\x00
+    \\x04\\x01\\x00\\x00\\x00\\x00``) and on all-zero payloads.
+    Modern HANA requires either:
+      * a full HDB client handshake with tenant discovery, OR
+      * TLS from the first byte (anonymous or client-cert TLS),
+    and silently resets any plain-socket probe that doesn't present
+    one.  There is no portable way to distinguish a HANA SQL port
+    from any other immediately-resetting TCP service from outside.
 
-    Uses the well-documented request layout so we don't need a real
-    HANA client stack: request header byte 0 = \\x00, byte 1 = \\x00,
-    the rest zero-padded to the 14-byte initial-request length.  Any
-    SQL server that replies to this with a non-empty byte string
-    whose first byte is \\xff (HANA initial-response magic) is a
-    confirmed hit.
+    Because of this, the Pass-3 dispatcher no longer calls this
+    helper (see ``fingerprint_unknown_port`` — the 25000-32767 range
+    is handled by the WD/ICM HTTPS fingerprinter which at least can
+    distinguish an HTTP(S) response from a reset).  Real HANA SQL
+    ports are still classified via the canonical ``3NN13 / 3NN15``
+    formula in Pass 2, which works correctly.
+
+    Kept for API compatibility — any caller who relies on it should
+    expect False even against real HANA, and should prefer the Pass-2
+    formula-based classification or an authenticated HDB client.
     """
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
             sock.settimeout(timeout)
-            # 14-byte HANA initial-request probe.  The wire format is
-            # documented in SAP HANA SQL Command Network Protocol
-            # Reference; all-zero payload is the cheapest handshake
-            # that still elicits the server's version banner.
-            sock.sendall(b"\x00\x00\x00\x00\x00\x00\x00\x00"
-                          b"\x00\x00\x00\x00\x00\x00")
+            # Try the pyhdb-correct initial-request bytes.  In practice
+            # modern HANA will reset on this too; the probe is here
+            # only to keep the helper honest if a future HANA release
+            # restores the plain-TCP banner path.
+            sock.sendall(
+                b"\xff\xff\xff\xff\x04\x14\x00\x00"
+                b"\x04\x01\x00\x00\x00\x00")
             buf = sock.recv(8)
             if not buf:
                 return False
-            # HANA initial response starts with 0xFF 0xFF 0xFF 0xFF
-            # (four 0xFF bytes = protocol version + flags).  Non-SAP
-            # services that happen to respond will almost never emit
-            # this exact prefix.
-            return buf.startswith(b"\xff\xff")
+            # HANA initial response contains server version bytes; it
+            # does NOT start with any specific magic.  The only
+            # defensive check we can make is "something came back and
+            # it wasn't a known non-SAP banner prefix".  Reject common
+            # non-HANA banners outright.
+            if buf.startswith((b"SSH-", b"220 ", b"HTTP",
+                                b"HTTPS", b"RFB ")):
+                return False
+            # Anything else is "inconclusive, probably HANA".  Caller
+            # should treat this as a weak signal.
+            return True
     except (socket.timeout, OSError):
         return False
     except Exception:
@@ -1375,13 +1392,18 @@ def fingerprint_unknown_port(host: str, port: int,
     if port in (7210, 1433, 1521):
         return ("db_candidate", {"source": "all_ports_pass3"})
 
-    # Dynamic / XSA range — try HANA SQL first (where the operator-
-    # reported 25000 would classify), then WD/ICM HTTP.
-    if 25000 <= port <= 32767:
-        if _verify_hana_sql(host, port, timeout=min(timeout, 1.0)):
-            return ("hana_sql", {"source": "all_ports_pass3",
-                                   "note": "non-canonical HANA port"})
-        # Fall through to generic WD/ICM check below.
+    # Dynamic / XSA / miscellaneous SAP-adjacent range — fall through
+    # to the WD/ICM HTTPS fingerprint below.  Earlier versions tried
+    # a plain-socket HANA SQL probe here, but live-verification
+    # against real HANA 2.0 SPS 07 (kernel 916) showed every modern
+    # HANA SQL port resets the connection on any non-client-certified
+    # handshake, making plain-socket classification impossible.  Real
+    # HANA SQL ports are classified in Pass 2 via the canonical
+    # 3NN13 / 3NN15 formula — that path works correctly.  Non-
+    # canonical HANA SQL ports (rare) land in extra_tcp_open; a
+    # follow-up operator-authenticated HDB probe would be needed to
+    # positively identify them.
+    pass
 
     # sapcontrol SOAP (fixed per-instance ports 5NN13)
     if port in (50013, 50113, 50213, 50313, 50413):
@@ -2062,11 +2084,20 @@ def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
                 if svc is None:
                     # Non-SAP port — log + remember, but don't store
                     result["extra_tcp_open"].append(port)
+                    # Count non-SAP opens in the ticker's "hits" line
+                    # too — the operator should see SOMETHING is open,
+                    # even if we can't label it SAP.  Follow-up for
+                    # issue #321: ticker previously only tracked SAP
+                    # hits, making "0 open" misleading when
+                    # extra_tcp_open had non-SAP openings.
+                    ticker_state["hits"] = (
+                        pass3_hits + len(result["extra_tcp_open"]))
                     print(f"[-]   {host}:{port:<6} OPEN (non-SAP; "
                           f"added to extra_tcp_open)")
                     continue
                 pass3_hits += 1
-                ticker_state["hits"] = pass3_hits
+                ticker_state["hits"] = (
+                    pass3_hits + len(result["extra_tcp_open"]))
                 inst = (extra or {}).get("inst", "XX")
                 result["open_ports"][port] = {
                     "service": svc,
@@ -2080,6 +2111,17 @@ def fast_scan_host(host: str, instance_range: tuple = DEFAULT_INSTANCE_RANGE,
         print(f"[*] {host}: Pass 3 done in {time.time() - t_pass3:.1f}s "
               f"— {pass3_hits} SAP port(s) + "
               f"{len(result['extra_tcp_open'])} non-SAP open port(s)")
+
+        # Prominent summary line — the extra_tcp_open list was
+        # previously only surfaced as one-off "[-] … OPEN (non-SAP)"
+        # lines buried in the Pass-3 progress stream, so operators
+        # had to scroll to find them.  Follow-up for issue #321.
+        if result["extra_tcp_open"]:
+            extras = sorted(set(result["extra_tcp_open"]))
+            print(f"[*] {host}: {len(extras)} non-SAP TCP port(s) "
+                  f"also open (not classified as SAP service, see "
+                  f"extra_tcp_open on the SAP Node): "
+                  f"{', '.join(str(p) for p in extras)}")
 
     return result
 
@@ -7715,7 +7757,63 @@ def _build_nodes_from_fast_scan(scan_result: dict, timeout: float = 10,
 
         nodes.append(node)
 
+    # Issue #321 follow-up — attach a single INFO finding on each
+    # built node that lists the non-SAP TCP ports Pass 3 found open
+    # on the host.
+    _attach_extra_tcp_open_finding(scan_result, nodes)
+
     return nodes
+
+
+def _attach_extra_tcp_open_finding(scan_result: dict, nodes: list) -> None:
+    """Attach the INFO Finding that lists ``extra_tcp_open`` ports
+    on every SAP node built from the host (issue #321 follow-up).
+
+    Factored out of ``_build_nodes_from_fast_scan`` so tests can
+    exercise the emission without stubbing the full network-dependent
+    enrichment chain.  Idempotent: safe to call twice; the duplicate
+    finding would simply be appended again (callers shouldn't do
+    that, but it's not corrupting).
+
+    Signals the host-level exposure that all-ports (Pass 3) surfaced
+    — adjacent services like SSH, SMTP, custom HTTP, DB cockpits,
+    etc. that the operator should enumerate manually.  Only emitted
+    when Pass 3 actually ran AND found non-SAP open ports.  Matches
+    plan §2 "Store non-SAP discovered ports? -> No, log-only via a
+    single INFO finding".
+    """
+    extras = sorted(set(scan_result.get("extra_tcp_open") or ()))
+    if not extras or not nodes:
+        return
+    host = scan_result.get("host", "?")
+    extras_str = ", ".join(str(p) for p in extras)
+    finding = Finding(
+        name="Non-SAP TCP ports open on host",
+        severity=Severity.INFO,
+        description=(
+            f"The all-ports (Pass 3) sweep found {len(extras)} "
+            f"TCP port(s) open on {host} that did NOT match any "
+            f"SAP fingerprint: {extras_str}.  These are logged "
+            f"for operator awareness — they may be adjacent "
+            f"services (SSH, SMTP, custom HTTP, DB cockpits, "
+            f"etc.) and can broaden the engagement's attack "
+            f"surface if they share credentials or host filesystem "
+            f"with the SAP instance.  Enumerate manually "
+            f"(nmap -sV / manual banner-grab) if they are in "
+            f"scope."),
+        remediation=(
+            "Audit each listed port against the system's "
+            "intended exposure.  Close or firewall off any that "
+            "are not required.  Rotate any shared credentials "
+            "(local OS, DB, management-plane) that an attacker "
+            "with host access via these services could use to "
+            "pivot into the SAP instance."),
+    )
+    # Attach to EVERY SAP node built from this host — multiple SIDs
+    # may co-exist on one host (SB1/SB2 lab case); each deserves to
+    # see the host-level exposure.
+    for n in nodes:
+        n.findings.append(finding)
 
 
 def match_wd_backends_to_nodes(nodes: list,
