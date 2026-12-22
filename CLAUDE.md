@@ -76,6 +76,7 @@ No build step, no linting config, no pre-commit hooks.
 
 - **`modules/postex/sapmap_lpe.py`** — LPE framework with decorator-registered methods; key methods: `bapi_profiles_assign` (direct RFC → SAP_ALL) and `webgui_rsbdcos0` (WebGUI SQL injection, bypasses S_RFC by running in dialog mode)
 - **`modules/postex/sapmap_chain.py`** — BFS over RFC adjacency graph from entry points; ranks paths by severity (CRITICAL/HIGH/MEDIUM/LOW)
+- **`modules/postex/sapmap_cua_hash_harvest.py`** — Central User Administration IDoc hash harvester (issue #337). Reads EDIDC/EDIDD for `MESTYP='USERCLONE'` IDocs (or calls `IDOC_READ_COMPLETELY` when `S_RFC` on function group EDI1 is available), parses `E1BPLOGOND` at offsets 53/16 (BCODE), 70/40 (PASSCODE), 111/255 (PWDSALTEDHASH), and writes `loot/cua_hashes/<SID>_cua_{bcode,passcode,pwdsaltedhash,history}_{ts}.jtr` + a JSONL sidecar — all 0600. Detects CUA role via `USZBVSYS` (central) / `EDIDC DIRECT='2'` (child). Modern CODVN=H kernels may leave BCODE/PASSCODE empty, so each non-empty hash routes to its own JTR-format file.
 
 ### Data Extraction
 

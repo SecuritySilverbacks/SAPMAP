@@ -419,6 +419,13 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # creds.user_password_hash but distinct source (bypasses the
     # ABAP kernel).  Repository read + credential access.
     "creds.dbcon_usr02_dump":    ["T1003", "T1552.001", "T1213"],
+    # CUA IDoc hash harvester (issue #337) — mines password
+    # material replicated through MESTYP='USERCLONE' IDocs by
+    # reading EDIDC/EDIDD (or calling IDOC_READ_COMPLETELY).
+    # Same T-code shape as the direct-SQL dump — the kernel
+    # path differs but the credential-access outcome is
+    # identical.
+    "creds.cua_idoc_harvest":    ["T1003", "T1552.001", "T1213"],
     # USR04 / UST04 / USRBF2 auth-object dump — profile / role /
     # authorisation-buffer tables.  Enables offline "what can user
     # X do" analysis after the operator has the hashes.

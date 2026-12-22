@@ -1248,6 +1248,15 @@ def _map_step(step: dict) -> tuple:
                 f"/api/node/{target}/harvest_scc_hashes_via_lpe", {},
                 True)
 
+    if action == "harvest_cua_hashes":
+        # Issue #337 — CUA IDoc hash harvester.  Reads EDIDC/EDIDD
+        # (or calls IDOC_READ_COMPLETELY) for MESTYP='USERCLONE'
+        # IDocs, parses the E1BPLOGOND segment, writes JTR + JSONL
+        # loot.
+        return ("POST",
+                f"/api/node/{target}/harvest_cua_hashes", {},
+                True)
+
     if action == "analyse_capabilities":
         # MITRE ATT&CK-style capability rules run against a pwned
         # node — outputs what's actionable given current state.
@@ -1757,6 +1766,7 @@ _ACTION_LABELS = {
     "ssh_plant_key":              "Planting SSH persistence",
     # SCC LPE / capabilities
     "harvest_scc_hashes_via_lpe": "Harvesting SCC hashes via LPE",
+    "harvest_cua_hashes":         "Harvesting CUA IDoc hashes",
     "analyse_capabilities":       "Analysing ATT&CK capabilities",
     # Same-host co-located pivot (issue #70)
     "discover_colocated":         "Discovering co-located instances",

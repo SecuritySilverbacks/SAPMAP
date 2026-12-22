@@ -902,6 +902,16 @@ class SAPNode:
     # — RECON alone (user-creation only) is not enough for SecStore /
     # table dumps / impact probes.
     java_deploy_blocked: bool = False
+    # Central User Administration (CUA) role + hash-harvest state (issue #337).
+    # Populated by modules.postex.sapmap_cua_hash_harvest.harvest_cua_hashes.
+    #   cua_role                  "central" | "child" | "standalone" | ""
+    #   cua_hashes_harvested      True once a harvest run completed on this node
+    #                             (independent of how many users were extracted)
+    #   cua_hash_loot_paths       absolute paths of loot files written
+    cua_role: str = ""
+    cua_hashes_harvested: bool = False
+    cua_hash_loot_paths: list = field(default_factory=list)
+
     # Java Secure Store extraction state (SecStoreFS + J2EE_CONFIGENTRY)
     java_secstore_checked: bool = False
     java_secstore_version: str = ""
@@ -1613,6 +1623,9 @@ class SAPNode:
             "kernel": self.kernel,
             "sap_release": self.sap_release,
             "dbcon_edges": [e.to_dict() for e in (self.dbcon_edges or [])],
+            "cua_role": self.cua_role,
+            "cua_hashes_harvested": self.cua_hashes_harvested,
+            "cua_hash_loot_paths": list(self.cua_hash_loot_paths or []),
             "clients": self.clients,
             "is_production": self.is_production,
             "findings": [f.to_dict() for f in self.findings],
@@ -1785,6 +1798,9 @@ class SAPNode:
             sap_release=d.get("sap_release", ""),
             dbcon_edges=[DBCONConnection.from_dict(e)
                          for e in d.get("dbcon_edges", [])],
+            cua_role=d.get("cua_role", "") or "",
+            cua_hashes_harvested=bool(d.get("cua_hashes_harvested", False)),
+            cua_hash_loot_paths=list(d.get("cua_hash_loot_paths", []) or []),
             clients=d.get("clients", []),
             is_production=d.get("is_production", False),
             findings=[Finding.from_dict(f) for f in d.get("findings", [])],

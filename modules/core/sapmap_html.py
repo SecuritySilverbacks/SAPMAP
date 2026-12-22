@@ -1598,6 +1598,7 @@ body {
     <div class="ctx-item">&#128230; Data Extraction</div>
     <div class="ctx-sub">
       <div class="ctx-item" data-action="download_hashes">&#128273; Extract Hashes for Cracking</div>
+      <div class="ctx-item" data-action="harvest_cua_hashes">&#128273; Harvest CUA IDoc Hashes</div>
       <div class="ctx-item" data-action="wd_extract_icmauth">&#128272; Extract WD password hashes (icmauth.txt)</div>
       <div class="ctx-item" data-action="download_secstore">&#128273; Download SecStore (RSECTAB)</div>
       <div class="ctx-item" data-action="download_java_secstore">&#128273; Download Java Secure Store</div>
@@ -7867,6 +7868,13 @@ function showCtxMenu(e, sid) {
     'scc_via_sap_probe_mappings':   true,
     'scc_via_sap_extract_keystore': true,
     'scc_via_sap_download_hashes':  hasGwVuln || hasCve31324 || hasCreatedUsers,
+    // Issue #337 — CUA IDoc hash harvester.  Needs a verified RFC
+    // credential on an ABAP stack; hidden on standalone-confirmed
+    // systems (see the hidden rule below) so the menu doesn't show
+    // actions that always 0-out.
+    'harvest_cua_hashes':           isAbapStack && (
+        (n && (n.credentials || []).some(c => c && c.verified))
+        || hasCreatedUsers),
     // ABAP-only — Type-T destination + RFC_DESTINATION_INSERT need a
     // working ABAP logon.  Same verified-cred / created-user gate as
     // the other RFC-driven actions.
@@ -8140,6 +8148,7 @@ function showCtxMenu(e, sid) {
     'ssh_test_keys':    'Test previously harvested SSH keys against all map nodes — run SSH Harvest first',
     // ssh_plant_key removed (out of scope)
     'harvest_scc':          'Requires OS-exec on this node AND an SCC on the same host IP',
+    'harvest_cua_hashes':   'Needs a verified RFC credential with S_TABU_NAM (or EDI1 S_RFC) to read EDIDC/EDIDD',
     'harvest_scc_hashes_via_lpe':
         (isWindows
           ? 'Linux LPE only — Copy Fail / pedit-COW / Dirty Frag are Linux techniques; this node is Windows.'
@@ -8380,6 +8389,11 @@ function showCtxMenu(e, sid) {
     'scc_via_sap_probe_mappings':    !_hasSccOnSameHost(n),
     'scc_via_sap_extract_keystore':  !_hasSccOnSameHost(n),
     'scc_via_sap_download_hashes':   !_hasSccOnSameHost(n),
+    // Issue #337 — hide on confirmed non-CUA systems.  cua_role is
+    // populated the first time the harvester runs; until then we keep
+    // the item visible so operators can discover their landscape.
+    'harvest_cua_hashes':            (!isAbapStack
+                                        || n.cua_role === 'standalone'),
     // MYSAPSSO2 ticket-forgery workflow — hide entirely on nodes
     // where the prerequisites can never be met.  Operators
     // explicitly requested invisibility (vs grey + tooltip) so
@@ -11453,6 +11467,17 @@ async function ctxAction(action) {
       startPolling();
       break; }
     case 'use_pse_as_snc': useLootedPseAsSncIdentity(sid); break;
+    case 'harvest_cua_hashes': {
+      if (!confirm('Harvest CUA IDoc password hashes from ' + sid + '?\n\n' +
+                   'Reads EDIDC/EDIDD (or calls IDOC_READ_COMPLETELY) ' +
+                   'to extract BCODE/PASSCODE/PWDSALTEDHASH from ' +
+                   "MESTYP='USERCLONE' IDocs.  Writes loot to " +
+                   'loot/cua_hashes/ as JTR + JSONL.')) break;
+      await api('POST', `node/${sid}/harvest_cua_hashes`);
+      showToast('CUA IDoc hash harvest started on ' + sid, 'info');
+      startPolling();
+      break;
+    }
     case 'harvest_scc': {
       const nh = (mapState.nodes || {})[sid];
       const canHarvest = nh && (nh.gw_vulnerable || nh.cve_2025_31324_vulnerable);
