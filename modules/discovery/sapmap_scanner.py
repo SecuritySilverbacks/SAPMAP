@@ -1317,6 +1317,102 @@ def _verify_hana_sql(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _verify_sap_icm_smtp(host: str, port: int,
+                           timeout: float = 1.0) -> bool:
+    """Fingerprint a SAP NetWeaver ICM SMTP endpoint.
+
+    The ICM can serve SMTP alongside HTTP/HTTPS via the
+    ``icm/server_port_<N> PROT=SMTP`` profile parameter (used for
+    SAPmail, SO01 outbound, BAPI_OUTB_* etc.).  SAP's SMTP plugin
+    uses a DELIBERATELY generic banner — the operator-reported case
+    on an S/4HANA 758 kernel-916 box has this exact signature
+    (verified live):
+
+      ``220 <hostname> ESMTP service ready\\r\\n``
+
+    with no software name after ``ESMTP``.  Compare to common MTAs:
+
+      * Postfix:  ``220 <host> ESMTP Postfix``
+      * Sendmail: ``220 <host> ESMTP Sendmail 8.x.x; <date>``
+      * Exim:     ``220 <host> ESMTP Exim 4.x ...``
+      * qmail:    ``220 <host> ESMTP ...``
+
+    And SAP's EHLO response is the minimal set the SAP mail
+    subsystem needs — ``DSN`` + ``PIPELINING`` only.  Real MTAs
+    advertise STARTTLS, SIZE, VRFY, AUTH LOGIN PLAIN etc., which
+    SAP ICM's SMTP plugin does not implement.
+
+    Two-stage verification (both must match to return True):
+      1. Banner literally matches ``^220 \\S+ ESMTP service ready\\r?``
+         with no software name after ``ESMTP``.
+      2. EHLO response contains ``PIPELINING`` and does NOT advertise
+         any of {``STARTTLS``, ``SIZE``, ``AUTH``, ``VRFY``, ``Postfix``,
+         ``Sendmail``, ``Exim``, ``qmail``} — all of which a real MTA
+         would include.
+
+    Returns False on timeout / RST / unexpected bytes / any MTA hit.
+    """
+    import re
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            # Server speaks first in SMTP.  Read banner up to CRLF.
+            banner = b""
+            while b"\r\n" not in banner and len(banner) < 256:
+                try:
+                    chunk = sock.recv(128)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                banner += chunk
+            if not banner.startswith(b"220 "):
+                return False
+            # Reject banners that identify a non-SAP MTA
+            banner_text = banner.decode("ascii", errors="replace")
+            if not re.match(
+                r"^220 \S+ ESMTP service ready\s*\r?\n?$",
+                banner_text):
+                return False
+            # Second-stage: EHLO response shape.  A real MTA will
+            # advertise STARTTLS / SIZE / AUTH / etc.; SAP's ICM
+            # SMTP plugin advertises only DSN + PIPELINING.
+            sock.sendall(b"EHLO sapmap.fp\r\n")
+            ehlo = b""
+            t_end = time.time() + timeout
+            while time.time() < t_end and len(ehlo) < 2048:
+                try:
+                    chunk = sock.recv(512)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                ehlo += chunk
+                # EHLO response terminates with a line beginning with
+                # "250 " (space, not hyphen) — detect completion
+                if re.search(rb"(^|\r\n)250 ", ehlo):
+                    break
+            try:
+                sock.sendall(b"QUIT\r\n")
+            except OSError:
+                pass
+            ehlo_text = ehlo.decode("ascii", errors="replace").upper()
+            # Must have PIPELINING (SAP ICM always advertises it)
+            if "PIPELINING" not in ehlo_text:
+                return False
+            # Must NOT look like a real MTA
+            for mta_marker in ("STARTTLS", "SIZE ", "AUTH ", "VRFY",
+                                "POSTFIX", "SENDMAIL", "EXIM", "QMAIL",
+                                "SMTPUTF8", "CHUNKING", "8BITMIME"):
+                if mta_marker in ehlo_text:
+                    return False
+            return True
+    except (socket.timeout, OSError):
+        return False
+    except Exception:
+        return False
+
+
 def fingerprint_unknown_port(host: str, port: int,
                                timeout: float = 1.0,
                                saprouter: str = ""):
@@ -1409,6 +1505,21 @@ def fingerprint_unknown_port(host: str, port: int,
     if port in (50013, 50113, 50213, 50313, 50413):
         return ("sapcontrol", {"inst": f"{(port - 50013) // 100:02d}",
                                  "source": "all_ports_pass3"})
+
+    # SAP ICM SMTP (issue #321 follow-up — operator-reported case
+    # on their S/4HANA box: port 25000 served SAP ICM's SMTP plugin
+    # for SAPmail / SO01 outbound, with a deliberately generic
+    # "220 ... ESMTP service ready" banner that masqueraded as
+    # Postfix.  SMICM screenshot confirmed PROT=SMTP on port 25000.
+    # The probe does a banner + EHLO check with a MTA-blacklist so
+    # real Postfix / Sendmail / Exim / qmail still correctly land
+    # in extra_tcp_open.  Only fires when the port looks SMTP-ish
+    # (common SMTP + SMTP-submission + any port > 1024 that might
+    # be `icm/server_port_<N> PROT=SMTP`).
+    if port == 25 or port == 587 or port >= 1024:
+        if _verify_sap_icm_smtp(host, port, timeout=min(timeout, 2.0)):
+            return ("icm_smtp", {"source": "all_ports_pass3",
+                                   "note": "SAP ICM SMTP (SAPmail)"})
 
     # ICM / WD range — TLS-biased fingerprint with scheme fallback.
     # Also catches the "else" branch for 25000-32767 that didn't hit
