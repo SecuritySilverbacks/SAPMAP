@@ -517,6 +517,30 @@ def test_harvestable_methods_only_clone_and_modify():
     assert _HARVESTABLE_METHODS == {"CLONE", "MODIFY"}
 
 
+def test_gui_route_does_not_call_nonexistent_state_save():
+    """Regression: the GUI route landed on `api.state.save()` which
+    doesn't exist — SAPMAPState has no save method and sibling routes
+    rely on the periodic autosave.  Keep the route from re-introducing
+    the crash by grep-pinning on the module source."""
+    gui_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "modules", "core", "sapmap_gui.py")
+    with open(gui_path) as fh:
+        src = fh.read()
+    # The `node_harvest_cua_hashes` route body must not call
+    # ``api.state.save()``.  Locate its span by SID marker, then
+    # check only that slice to avoid false positives elsewhere in
+    # the 20k-line GUI module.
+    marker = "node_harvest_cua_hashes"
+    assert marker in src, "GUI route was removed"
+    start = src.index(marker)
+    end = src.index("\n    @app.route(", start + 1)
+    route_src = src[start:end]
+    assert "api.state.save()" not in route_src, (
+        "regression: GUI route must not call api.state.save() — "
+        "method does not exist on SAPMAPState")
+
+
 # ---------------------------------------------------------------------------
 # Format-string arity AST walk — matches the DIRTYWRAP pin pattern.
 # Catches f"x={a} y={b}".format(a) type misuse.  We walk for % / .format

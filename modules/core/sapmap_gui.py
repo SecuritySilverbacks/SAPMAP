@@ -19687,7 +19687,9 @@ def create_app(api: SAPMAPApi) -> Bottle:
                         f"idocs={res.get('idocs_scanned', 0)}",
                         ref="cua.idoc.harvest",
                         attack_capability="creds.cua_idoc_harvest")
-                api.state.save()
+                # Mutations ride the periodic autosave + Ctrl+S; no
+                # explicit save call here (SAPMAPState has no save()
+                # method and sibling post-ex routes don't force one).
             except Exception as _ex:
                 import traceback as _tb
                 print(f"[!] {sid}: CUA harvest crashed: "
