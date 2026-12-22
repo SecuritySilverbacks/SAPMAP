@@ -1323,6 +1323,17 @@ def test_connection(node: SAPNode, creds: Credentials = None,
                     or "no rfc authorization" in (err_msg or "").lower()
                     or "no authorization" in (err_msg or "").lower()
                     and "rfcping" in (err_msg or "").lower())
+                # saprfclib's _rfcping_ok (pure backend) raises ValueError
+                # when the standalone RFCPING reply doesn't carry the
+                # expected 0x0420 return-code TLV.  Seen on WAS 7.00 /
+                # kernel 700 — a kernel saprfclib 0.2.5 has never been
+                # live-tested against.  The LOGON embeds its own RFCPING
+                # parsed by a more forgiving walker and already READY'd
+                # the session, so reaching the standalone ping proves the
+                # credentials authenticated.  Mirrors the same "open ok,
+                # ping false" success heuristic used by the sibling
+                # rfc_check_credentials spray path (lines 2050-2054).
+                is_ping_unparseable = (err_key == "RFC_PING_PARSE_ERROR")
                 if is_auth_denied:
                     ok = True
                     print(f"[+] Connection test OK for {node.sid} "
@@ -1332,6 +1343,16 @@ def test_connection(node: SAPNode, creds: Credentials = None,
                           f"inst={creds.instance_nr if creds else '?'})"
                           f" — RFCPING auth denied (role-limited "
                           f"user), but logon succeeded")
+                elif is_ping_unparseable:
+                    ok = True
+                    print(f"[+] Connection test OK for {node.sid} "
+                          f"(host={host_label}, user="
+                          f"{creds.username if creds else '?'}, "
+                          f"client={creds.client if creds else '?'}, "
+                          f"inst={creds.instance_nr if creds else '?'})"
+                          f" — standalone RFCPING reply unparseable "
+                          f"(pre-NW-7.5 kernel?); logon already "
+                          f"authenticated")
                 else:
                     cred_ctx = ""
                     if creds:
@@ -1345,7 +1366,7 @@ def test_connection(node: SAPNode, creds: Credentials = None,
                           f"{f' msg={err_msg}' if err_msg else ''}")
             if ok and creds:
                 creds.verified = True
-                if err_key != "RFC_NO_AUTHORITY":
+                if err_key not in ("RFC_NO_AUTHORITY", "RFC_PING_PARSE_ERROR"):
                     print(f"[+] Connection test OK for {node.sid} "
                           f"(host={host_label}, user={creds.username}, "
                           f"client={creds.client}, "

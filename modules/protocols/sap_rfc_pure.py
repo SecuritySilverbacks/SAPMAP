@@ -410,6 +410,18 @@ class RFCConnection:
         except _lib.SapRfcError as e:
             key = getattr(e, 'key', '') or ''
             return (False, key, str(e))
+        except ValueError as e:
+            # saprfclib's _rfcping_ok (connection.py ~line 4273) raises
+            # ValueError when the server's RFCPING reply doesn't carry the
+            # expected 0x0420 return-code TLV.  Seen on NetWeaver 7.00 /
+            # kernel 700, which saprfclib 0.2.5's "What works" matrix only
+            # lists against kernels 793 and 916.  The LOGON embeds its own
+            # RFCPING and is parsed by a more forgiving walker, so reaching
+            # the standalone ping() means the session is already READY (i.e.
+            # the credentials authenticated).  Tag the failure with a stable
+            # err_key so test_connection can still report the logon as OK
+            # with just an advisory about the wire shape.
+            return (False, "RFC_PING_PARSE_ERROR", str(e))
         except Exception as e:
             return (False, type(e).__name__, str(e))
 
