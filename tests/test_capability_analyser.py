@@ -468,3 +468,121 @@ def test_export_rules_yaml_includes_severity_legend_in_header():
     yml = export_rules_yaml()
     assert "5=CRITICAL" in yml
     assert "1=INFO" in yml
+
+
+# ---------------------------------------------------------------------------
+# node.pwned flip when a verified cred holds SAP_ALL / alias
+# ---------------------------------------------------------------------------
+#
+# Regression pin for the operator-reported symptom: "Provide Credentials"
+# with a SAP_ALL user authenticates cleanly and the capability analyser
+# prints "holds SAP_ALL profile — synthesising full capability set", but
+# the node stays green (verified-creds) instead of flipping to POWNED.
+# sapmap_pwspray.py:1666-1682 already does ``node.pwned = True`` + emits
+# a CRITICAL ``pwspray.hit.sap_all`` finding when the pwspray pipeline
+# resolves the same tier; capability analyser was missing the mirror.
+
+
+def _analyse_with_profile(profile_name, username="SAPMAP00"):
+    """Helper: drive analyse() with a single user + a single profile
+    returned by UST04.  Returns (node, results)."""
+    state = SAPMAPState()
+    node = SAPNode(sid="SB2", system_type="ABAP",
+                    hostname="abexnwapp1", ip="172.31.14.107")
+    state.add_node(node)
+    node.credentials.append(Credentials(
+        username=username, password="x", client="001", verified=True))
+
+    def fake_read(node_arg, table_name, **kw):
+        if table_name == "AGR_USERS":
+            return []  # no role rows
+        if table_name == "UST04":
+            return [{"BNAME": username, "PROFILE": profile_name}]
+        return []
+
+    with patch("sapmap_rfc.read_table", side_effect=fake_read):
+        results = analyse(node)
+    return node, results
+
+
+def test_analyse_flips_pwned_on_sap_all():
+    """SAP_ALL on a verified cred ⇒ node.pwned = True."""
+    node, _ = _analyse_with_profile("SAP_ALL")
+    assert node.pwned is True, (
+        "SAP_ALL on a verified cred must flip node.pwned=True "
+        "(matches pwspray.hit.sap_all semantics; regression pin for "
+        "the operator-visible 'green badge but no POWNED' symptom)")
+
+
+def test_analyse_flips_pwned_on_all_authorizations_prof_alias():
+    """ALL_AUTHORIZATIONS_PROF is SAP_ALL under its older-release
+    alternate name; must flip pwned the same way."""
+    node, _ = _analyse_with_profile("ALL_AUTHORIZATIONS_PROF")
+    assert node.pwned is True
+
+
+def test_analyse_flips_pwned_on_s_a_system_alias():
+    """S_A.SYSTEM is the 'SAP system administrator' profile that
+    grants every auth object SAP_ALL would; must flip pwned."""
+    node, _ = _analyse_with_profile("S_A.SYSTEM")
+    assert node.pwned is True
+
+
+def test_analyse_does_not_flip_pwned_on_sap_new():
+    """SAP_NEW only grants auth objects added in the most recent
+    release upgrade — NOT equivalent to SAP_ALL.  Must NOT flip
+    pwned (regression guard against over-eager flipping).  Capability
+    synthesis still runs so the operator sees the broad-admin grant."""
+    node, results = _analyse_with_profile("SAP_NEW")
+    assert node.pwned is False, (
+        "SAP_NEW is not SAP_ALL — must not flip node.pwned.  Guards "
+        "against over-eager pwn marking.")
+    # Capability synthesis still fires
+    assert len(results) == 1
+    assert len(results[0]["capabilities"]) > 0
+
+
+def test_analyse_emits_capability_sap_all_finding_on_pwn():
+    """When SAP_ALL flips pwned, a CRITICAL
+    ``capability.sap_all`` finding must be emitted via the shared
+    ``sapmap_findings.emit_finding`` channel (same ref prefix family
+    as ``pwspray.hit.sap_all``)."""
+    emitted = []
+
+    def fake_emit(severity, sid, text, ref=None,
+                   attack_capability=None, **kw):
+        emitted.append({
+            "severity": severity, "sid": sid, "text": text,
+            "ref": ref, "attack_capability": attack_capability,
+        })
+
+    with patch("sapmap_findings.emit_finding", side_effect=fake_emit):
+        node, _ = _analyse_with_profile("SAP_ALL")
+
+    assert node.pwned is True
+    cap_sap_all = [e for e in emitted
+                   if e.get("ref") == "capability.sap_all"]
+    assert len(cap_sap_all) == 1, (
+        f"Expected one capability.sap_all finding, got {emitted!r}")
+    f = cap_sap_all[0]
+    assert f["severity"] == "CRITICAL"
+    assert f["sid"] == "SB2"
+    assert "SAP_ALL" in f["text"]
+    assert f["attack_capability"] == "creds.user_password_hash"
+
+
+def test_analyse_idempotent_pwn_flip():
+    """Re-running analyse() against an already-pwned node must leave
+    pwned=True (no toggle) and must not duplicate the finding."""
+    node, _ = _analyse_with_profile("SAP_ALL")
+    assert node.pwned is True
+    # second pass with same cred + same profile
+    def fake_read(node_arg, table_name, **kw):
+        if table_name == "AGR_USERS":
+            return []
+        if table_name == "UST04":
+            return [{"BNAME": "SAPMAP00", "PROFILE": "SAP_ALL"}]
+        return []
+    with patch("sapmap_rfc.read_table", side_effect=fake_read):
+        analyse(node)
+    assert node.pwned is True

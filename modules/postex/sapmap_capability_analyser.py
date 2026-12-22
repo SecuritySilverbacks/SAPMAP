@@ -426,7 +426,24 @@ _UST04_FIELDS = ["BNAME", "PROFILE"]
 # silently produces zero capabilities for them.  Operator's
 # screenshot confirmed this exact symptom.
 _SUPER_PROFILES = {"SAP_ALL", "SAP_NEW", "S_A.SYSTEM",
-                    "S_A.ADMIN", "SAP_ADMIN"}
+                    "S_A.ADMIN", "SAP_ADMIN",
+                    "ALL_AUTHORIZATIONS_PROF"}
+
+# Full-control profiles: holding ANY of these on a verified cred ==
+# `node.pwned = True` (same semantics as sapmap_pwspray's
+# `_SAP_ALL_ALIASES` on an `sap_all`-tier hit).  This is a STRICT
+# subset of ``_SUPER_PROFILES``:
+#   * SAP_ALL — the canonical full-privilege profile
+#   * ALL_AUTHORIZATIONS_PROF — SAP_ALL's alternate ABAP name on
+#     some older releases / BAPI-created profile aliases
+#   * S_A.SYSTEM — the SAP system administrator profile, grants
+#     every auth object SAP_ALL would
+# Other members of _SUPER_PROFILES (SAP_NEW, S_A.ADMIN, SAP_ADMIN)
+# synthesize capabilities for visibility but do NOT flip pwned
+# because they confer broad-admin, not full-control.  SAP_NEW in
+# particular only grants auth objects added in the most recent
+# release upgrade — holding it is NOT equivalent to SAP_ALL.
+_PWNED_PROFILES = {"SAP_ALL", "ALL_AUTHORIZATIONS_PROF", "S_A.SYSTEM"}
 
 
 def _read_user_profiles(node: SAPNode, username: str,
@@ -670,6 +687,33 @@ def analyse(node: SAPNode,
         if super_profile:
             print(f"[!] {node.sid}: {username} holds {super_profile} "
                   f"profile — synthesising full capability set")
+            # SAP_ALL / ALL_AUTHORIZATIONS_PROF / S_A.SYSTEM on a
+            # verified credential == full control of this system, same
+            # semantics as ``sapmap_pwspray``'s ``sap_all`` tier.
+            # Flip the node to pwned and emit a CRITICAL finding so
+            # the GUI paints the POWNED state and the kill-chain
+            # engine treats this node as owned when ranking paths.
+            # Without this, operators who authenticate via "Provide
+            # Credentials" (rather than via pwspray) see a green
+            # "credentials verified" badge but no POWNED flag — the
+            # exact symptom the operator screenshot showed.
+            if super_profile in _PWNED_PROFILES:
+                if not getattr(node, "pwned", False):
+                    node.pwned = True
+                    print(f"[!] {node.sid}: node.pwned=True "
+                          f"(user {username} holds {super_profile})")
+                try:
+                    from sapmap_findings import emit_finding
+                    emit_finding(
+                        "CRITICAL", node.sid,
+                        (f"Verified credential {username}@{node.sid}/"
+                         f"{client} holds **{super_profile}** "
+                         f"(detected by capability analyser)"),
+                        ref="capability.sap_all",
+                        attack_capability="creds.user_password_hash",
+                    )
+                except Exception:
+                    pass
             super_caps = _capabilities_from_super_profile(super_profile)
             # Merge — same (auth_object, capability) signature wins
             # the higher-severity tier.
