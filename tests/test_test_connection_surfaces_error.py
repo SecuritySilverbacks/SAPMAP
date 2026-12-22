@@ -99,6 +99,95 @@ def test_test_connection_default_signature_still_returns_bool():
     assert result is False  # NOT a tuple
 
 
+def _fake_connection_cm(ping_verbose_return):
+    """Build a context-manager stand-in whose ``ping_verbose()`` returns
+    whatever the test needs — simulates the LOGON having succeeded
+    (`__enter__` returns normally) while the standalone RFCPING behaves
+    per the test case."""
+    fake_conn = MagicMock()
+    fake_conn.ping_verbose.return_value = ping_verbose_return
+    cm = MagicMock()
+    cm.__enter__ = MagicMock(return_value=fake_conn)
+    cm.__exit__ = MagicMock(return_value=False)
+    return cm, fake_conn
+
+
+def test_test_connection_tolerates_rfc_ping_parse_error_on_old_kernel():
+    """WAS 7.00 / kernel 700 regression: saprfclib's standalone
+    ``_rfcping_ok`` raises ValueError when the server's RFCPING reply
+    lacks the expected 0x0420 return-code TLV.  Since the LOGON
+    embedding already authenticated the session (otherwise LogonError
+    would have raised from ``__enter__`` first), the credentials are
+    confirmed — ``test_connection`` must mirror the ``RFC_NO_AUTHORITY``
+    whitelist pattern and return success with just an advisory, not a
+    bogus failure that the Provide Credentials modal shows as a crash.
+    """
+    node = _make_node()
+    creds = Credentials(username="sapadm", password="x", client="001",
+                        instance_nr="00")
+
+    cm, _fake = _fake_connection_cm((
+        False,
+        "RFC_PING_PARSE_ERROR",
+        "RFCPING response missing return-code TLV 0x0420",
+    ))
+    with patch.object(sapmap_rfc, "_get_connection", return_value=cm):
+        ok, err_msg = sapmap_rfc.test_connection(
+            node, creds, return_error=True)
+
+    assert ok is True, f"expected success, got detail={err_msg!r}"
+    assert err_msg == ""
+    assert creds.verified is True
+
+
+def test_test_connection_tolerates_rfc_no_authority():
+    """Sibling pin for the existing RFC_NO_AUTHORITY whitelist — also
+    previously unpinned.  A role-limited user (e.g. TMSADM) whose
+    credentials are correct but who lacks S_RFC on function group
+    SRFC/RFCPING must still be treated as logon-confirmed.
+    """
+    node = _make_node()
+    creds = Credentials(username="TMSADM", password="x", client="001",
+                        instance_nr="00")
+
+    cm, _fake = _fake_connection_cm((
+        False,
+        "RFC_NO_AUTHORITY",
+        "No RFC authorization for function module RFCPING.",
+    ))
+    with patch.object(sapmap_rfc, "_get_connection", return_value=cm):
+        ok, err_msg = sapmap_rfc.test_connection(
+            node, creds, return_error=True)
+
+    assert ok is True
+    assert err_msg == ""
+    assert creds.verified is True
+
+
+def test_test_connection_still_fails_on_generic_ping_error():
+    """Negative pin — a genuinely novel ping failure (neither the auth-
+    deny nor the TLV-parse whitelist) must still land in the fail path
+    with the err_key carried through, so the operator sees what the
+    backend reported instead of a silent false success."""
+    node = _make_node()
+    creds = Credentials(username="sapadm", password="x", client="001",
+                        instance_nr="00")
+
+    cm, _fake = _fake_connection_cm((
+        False,
+        "RFC_COMMUNICATION_FAILURE",
+        "Connection closed by remote peer",
+    ))
+    with patch.object(sapmap_rfc, "_get_connection", return_value=cm):
+        ok, err_msg = sapmap_rfc.test_connection(
+            node, creds, return_error=True)
+
+    assert ok is False
+    assert "RFC_COMMUNICATION_FAILURE" in err_msg
+    assert "Connection closed" in err_msg
+    assert creds.verified is False
+
+
 def test_credentials_endpoint_surfaces_wsrfc_remedy_in_message():
     """The /api/node/<sid>/credentials endpoint with test_only=True must
     put the dial seam's full remedy text into `message`, not "Failed".
