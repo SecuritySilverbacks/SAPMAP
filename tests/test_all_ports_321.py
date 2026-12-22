@@ -142,18 +142,42 @@ def test_fingerprint_unknown_port_dispatches_gateway_range_to_cpic():
         assert extra["inst"] == "50"
 
 
-def test_fingerprint_unknown_port_dispatches_xsa_range_to_hana_sql():
-    """The motivating example in issue #321: HANA XSA on port 25000.
-    Dispatch must try HANA SQL first for the 25000-32767 range."""
-    with patch.object(sapmap_scanner, "_verify_hana_sql",
-                       return_value=True) as m_hana:
-        svc, extra = fingerprint_unknown_port("10.0.0.1", 25000,
-                                                timeout=0.1)
-        assert m_hana.called
-        assert svc == "hana_sql", (
-            "Port 25000 with a HANA SQL banner must classify as "
-            "hana_sql (issue #321 motivating example)")
-        assert "non-canonical" in extra["note"]
+def test_fingerprint_unknown_port_does_not_call_hana_sql_probe():
+    """Follow-up to #321: the plain-socket HANA SQL probe is
+    unreliable against real HANA (live-verified: modern HANA RSTs
+    all non-client-certified handshakes).  The Pass-3 dispatcher no
+    longer calls ``_verify_hana_sql`` — it would only produce false
+    negatives.  Real HANA SQL ports are classified in Pass 2 via the
+    canonical 3NN13 / 3NN15 formula; non-canonical HANA SQL ports
+    land in extra_tcp_open.
+
+    This test pins the removal: an unknown 25000-32767 port must
+    never trigger a HANA SQL probe.
+    """
+    with patch.object(sapmap_scanner, "_verify_hana_sql") as m_hana, \
+         patch.object(sapmap_scanner,
+                      "fingerprint_wd_with_scheme_fallback",
+                      return_value=({}, False)):
+        fingerprint_unknown_port("10.0.0.1", 25000, timeout=0.1)
+        fingerprint_unknown_port("10.0.0.1", 30000, timeout=0.1)
+        fingerprint_unknown_port("10.0.0.1", 32767, timeout=0.1)
+        assert not m_hana.called, (
+            "fingerprint_unknown_port must NOT call _verify_hana_sql "
+            "— the plain-socket probe is unreliable against modern "
+            "HANA (connection reset).  Issue #321 follow-up.")
+
+
+def test_verify_hana_sql_docstring_warns_about_unreliability():
+    """The helper stays in the public API for script-level callers,
+    but its docstring must warn that modern HANA resets the probe —
+    callers who still use it should treat False as "inconclusive",
+    not "definitely not HANA".
+    """
+    import inspect
+    from sapmap_scanner import _verify_hana_sql
+    doc = inspect.getdoc(_verify_hana_sql) or ""
+    assert "UNRELIABLE" in doc.upper() or "unreliable" in doc.lower()
+    assert "reset" in doc.lower()
 
 
 def test_fingerprint_unknown_port_returns_none_for_non_sap():
@@ -317,13 +341,15 @@ def test_pass3_non_sap_port_lands_in_extra_tcp_open_not_open_ports():
 
 def test_pass3_sap_port_lands_in_open_ports():
     """A Pass-3 port that passes the fingerprinter must land in
-    open_ports under the matched service label (the motivating HANA
-    25000 case)."""
+    open_ports under the matched service label.  Simulate a custom-
+    port ICM (operator-renumbered icm/server_port_0 to 9080) that
+    the WD/ICM fingerprint correctly identifies."""
     def fake_scan_port(host, port, timeout, saprouter=""):
-        return port == 25000 and timeout < 0.05
+        return port == 9080 and timeout < 0.05
 
     def fake_fp(host, port, timeout, saprouter=""):
-        return ("hana_sql", {"source": "all_ports_pass3", "inst": "XX"})
+        return ("icm_candidate", {"source": "all_ports_pass3",
+                                   "inst": "XX"})
 
     with patch.object(sapmap_scanner, "_scan_port",
                        side_effect=fake_scan_port), \
@@ -332,11 +358,11 @@ def test_pass3_sap_port_lands_in_open_ports():
         result = fast_scan_host(
             "10.0.0.1", instance_range=(0, 1), timeout=0.1,
             threads=4, skip_quick_check=True,
-            all_ports=True, port_range=(24000, 26000),
+            all_ports=True, port_range=(9000, 9200),
             all_ports_timeout=0.01, all_ports_threads=8)
 
-    assert 25000 in result["open_ports"]
-    assert result["open_ports"][25000]["service"] == "hana_sql"
+    assert 9080 in result["open_ports"]
+    assert result["open_ports"][9080]["service"] == "icm_candidate"
     assert result["has_sap"] is True
 
 
@@ -535,3 +561,161 @@ def test_deep_mode_prints_all_ports_ignored_notice():
     assert "--all-ports is ignored in deep mode" in joined, (
         "Deep mode must tell the operator the all-ports flag is "
         "ignored — avoids silent regression (plan §8 non-goal).")
+
+
+# ---------------------------------------------------------------------------
+# Issue #321 follow-up — surface extra_tcp_open:
+#   * Console summary line after Pass 3
+#   * INFO Finding on each SAP node built from the host
+#   * Progress ticker counts extra_tcp_open in its "N open" number
+# ---------------------------------------------------------------------------
+
+def test_pass3_prints_prominent_summary_of_extra_tcp_open(capsys):
+    """When Pass 3 finishes with non-SAP opens, a single easily-
+    scannable summary line listing them must print to the console.
+
+    Follow-up for issue #321: the operator reported 7 extra ports
+    were found but had to scroll Pass-3 progress one-by-one to find
+    them.  The summary line fixes that."""
+    def fake_scan_port(host, port, timeout, saprouter=""):
+        # Three Pass-3 "opens" (non-SAP so they go to extra_tcp_open)
+        return port in (22, 8101, 25000) and timeout < 0.05
+
+    def fake_fp(host, port, timeout, saprouter=""):
+        return (None, None)
+
+    with patch.object(sapmap_scanner, "_scan_port",
+                       side_effect=fake_scan_port), \
+         patch.object(sapmap_scanner, "fingerprint_unknown_port",
+                      side_effect=fake_fp):
+        result = fast_scan_host(
+            "10.0.0.1", instance_range=(0, 1), timeout=0.1,
+            threads=4, skip_quick_check=True,
+            all_ports=True, port_range=(1, 30000),
+            all_ports_timeout=0.01, all_ports_threads=16)
+
+    assert sorted(result["extra_tcp_open"]) == [22, 8101, 25000]
+    out = capsys.readouterr().out
+    assert "3 non-SAP TCP port(s) also open" in out, (
+        "Follow-up #321: Pass 3 must print a prominent summary of "
+        "extra_tcp_open (previously only logged one line per port "
+        "buried in the progress stream).")
+    assert "22, 8101, 25000" in out
+
+
+def test_attach_extra_tcp_open_finding_adds_one_info_per_node():
+    """_attach_extra_tcp_open_finding must attach a single INFO
+    Finding on every SAP node built from a host that has non-SAP
+    open ports.
+
+    Plan §2 said "log-only via a single INFO finding" — the initial
+    PR shipped the console log but forgot the finding; this
+    follow-up adds it.
+    """
+    from sapmap_models import SAPNode, Severity
+    from sapmap_scanner import _attach_extra_tcp_open_finding
+
+    nodes = [
+        SAPNode(sid="S4H", system_type="ABAP",
+                hostname="s4hanadev", ip="10.0.0.1"),
+        # Second SID on the same host — multi-SID case, each node
+        # must get its own copy of the finding.
+        SAPNode(sid="S4D", system_type="HANA",
+                hostname="s4hanadev", ip="10.0.0.1"),
+    ]
+    scan_result = {
+        "host": "10.0.0.1",
+        "extra_tcp_open": [22, 8101, 25000],
+    }
+    _attach_extra_tcp_open_finding(scan_result, nodes)
+
+    for node in nodes:
+        info = [f for f in node.findings
+                if f.name == "Non-SAP TCP ports open on host"]
+        assert len(info) == 1, (
+            f"Node {node.sid}: expected 1 extras finding, got "
+            f"{len(info)}")
+        assert info[0].severity == Severity.INFO
+        desc = info[0].description
+        assert "22" in desc and "8101" in desc and "25000" in desc
+        assert "10.0.0.1" in desc
+        # Finding has an actionable remediation
+        assert "firewall" in info[0].remediation.lower()
+
+
+def test_attach_extra_tcp_open_finding_skips_when_empty():
+    """No finding is emitted when extra_tcp_open is absent or empty
+    (Pass 3 didn't run, or ran and found nothing non-SAP).  Prevents
+    noise on canonical-only scans."""
+    from sapmap_models import SAPNode
+    from sapmap_scanner import _attach_extra_tcp_open_finding
+
+    nodes = [SAPNode(sid="S4H", system_type="ABAP")]
+
+    # No extra_tcp_open key
+    _attach_extra_tcp_open_finding({"host": "x"}, nodes)
+    assert not nodes[0].findings
+
+    # Empty list
+    _attach_extra_tcp_open_finding(
+        {"host": "x", "extra_tcp_open": []}, nodes)
+    assert not nodes[0].findings
+
+
+def test_attach_extra_tcp_open_finding_skips_when_no_nodes():
+    """Host that produced extra_tcp_open but no SAP nodes (pure non-
+    SAP host): nothing to attach to, don't blow up."""
+    from sapmap_scanner import _attach_extra_tcp_open_finding
+    # Must not raise
+    _attach_extra_tcp_open_finding(
+        {"host": "10.0.0.1", "extra_tcp_open": [22, 80]}, [])
+
+
+def test_attach_extra_tcp_open_finding_deduplicates_and_sorts():
+    """Duplicate port entries in extra_tcp_open collapse to one
+    reference, and the output is sorted ascending."""
+    from sapmap_models import SAPNode
+    from sapmap_scanner import _attach_extra_tcp_open_finding
+
+    nodes = [SAPNode(sid="S4H", system_type="ABAP")]
+    _attach_extra_tcp_open_finding(
+        {"host": "x", "extra_tcp_open": [8080, 22, 8080, 25000, 22]},
+        nodes)
+    desc = nodes[0].findings[0].description
+    # Sorted order in the comma-separated list
+    assert "22, 8080, 25000" in desc
+
+
+def test_pass3_progress_counter_includes_extra_tcp_open(capsys):
+    """Follow-up for issue #321: the progress ticker's "N open"
+    counter previously tracked only SAP-classified hits.  When Pass
+    3 finds 7 non-SAP ports and 0 SAP ports, "0 open" is misleading.
+    The counter must include extra_tcp_open."""
+    def fake_scan_port(host, port, timeout, saprouter=""):
+        # Open on all odd ports in range → high open-port count
+        return (port % 2 == 1) and timeout < 0.05
+
+    def fake_fp(host, port, timeout, saprouter=""):
+        return (None, None)  # all go to extra_tcp_open
+
+    with patch.object(sapmap_scanner, "_scan_port",
+                       side_effect=fake_scan_port), \
+         patch.object(sapmap_scanner, "fingerprint_unknown_port",
+                      side_effect=fake_fp):
+        result = fast_scan_host(
+            "10.0.0.1", instance_range=(0, 1), timeout=0.1,
+            threads=4, skip_quick_check=True,
+            all_ports=True, port_range=(20000, 20100),
+            all_ports_timeout=0.01, all_ports_threads=16)
+
+    # Odd ports in 20000-20100 inclusive: 20001, 20003, ..., 20099
+    # → 50 ports.
+    assert len(result["extra_tcp_open"]) == 50
+
+    # The ticker_state's "hits" counter now includes extras, so
+    # downstream display shows a non-zero count even when 0 SAP
+    # services were classified.  Observable via the summary line.
+    out = capsys.readouterr().out
+    assert "50 non-SAP" in out, (
+        "Follow-up #321: scan summary must surface the extra_tcp_open "
+        "count (50 non-SAP opens), not just the SAP-classified count.")
