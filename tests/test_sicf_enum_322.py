@@ -709,3 +709,173 @@ def test_random_shuffle_deterministic_with_seeded_rng():
     l3 = [p for p, _ in paths]
     r3.shuffle(l3)
     assert l1 == l3, "same seed must produce same order"
+
+
+# ---------------------------------------------------------------------------
+# 15. UX feedback (follow-up to first live-test of PR #361)
+#
+# Discovered post-merge: enumerator printed its "starting" line and
+# then went silent for the operator because:
+#   (a) _bg's wrapper catches no exceptions — a crash in the enumerator
+#       died on the daemon thread, invisible to the GUI console.
+#   (b) progress callback fired every 100 URLs; on a 170-path focused
+#       scan that's exactly 1 progress line per port, invisible to
+#       anyone watching for liveness.
+#   (c) no per-port baseline-done / per-port-done lines, so the
+#       operator had no idea which port was being scanned.
+#
+# Fixes in this stacked PR:
+#   * _run wraps everything in try/except Exception + traceback print
+#   * progress interval = max(1, total // 20) ≈ every 9 URLs for the
+#     focused mode (170 paths)
+#   * 5-second watchdog: emit a line if no new URLs completed
+#   * per-port "learning baseline", "scanning N paths", "done in Xs"
+#   * top-level "N ICM port(s) to scan" line
+# ---------------------------------------------------------------------------
+
+
+def test_scan_one_port_prints_baseline_and_done_diagnostics(capsys):
+    """Per-port scan must print baseline-learning and done lines so
+    the operator sees progress from each ICM port."""
+    responses = (
+        [{"status_code": 404, "content_length": 10,
+          "server": "", "redirect": "",
+          "body_prefix_hash": "x" * 16}] * 7      # baseline
+        + [{"status_code": 200, "content_length": 50,
+            "server": "SAP", "redirect": "",
+            "body_prefix_hash": "y" * 16}]        # server-header
+        + [{"status_code": 404, "content_length": 10,
+            "server": "", "redirect": "",
+            "body_prefix_hash": "x" * 16}]        # icf_info
+        + [{"status_code": 200, "content_length": 100 + i,
+            "server": "SAP", "redirect": "",
+            "body_prefix_hash": f"h{i:015d}"}
+           for i in range(20)]
+    )
+
+    def fake_do(method, host, port, path, **kw):
+        return responses.pop(0) if responses else None
+
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             side_effect=fake_do), \
+         mock.patch.object(sap_sicf_enum, "_write_loot",
+                             return_value="/tmp/x.json"):
+        sap_sicf_enum._scan_one_port(
+            "h1", 50000, "http",
+            [(f"/sap/a_{i}", "") for i in range(20)],
+            threads=1, timeout=1.0, sleep_ms=0,
+            verify_tls=True, saprouter="", cancel_check=None,
+            progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "learning baseline" in out
+    assert "baseline learned in" in out
+    assert "scanning 20 paths" in out
+    assert "done in" in out and "responses kept" in out
+
+
+def test_scan_one_port_prints_baseline_failure(capsys):
+    """When every baseline probe fails, the per-port line must say
+    so loudly — operator sees exactly which port is unreachable."""
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             return_value=None):
+        res = sap_sicf_enum._scan_one_port(
+            "h1", 50000, "http", [("/sap/a", "")],
+            threads=1, timeout=1.0, sleep_ms=0,
+            verify_tls=True, saprouter="", cancel_check=None,
+            progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "baseline FAILED" in out
+    assert "baseline_probe_all_failed" in res["errors"]
+
+
+def test_enumerate_icm_urls_prints_candidate_list(capsys):
+    """Top-level enumerator must print the full candidate list
+    before per-port scanning starts."""
+    node = _node_with_ports("TST", {
+        50000: "icm_http",
+        50001: "icm_https",
+    })
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             return_value={"status_code": 404,
+                                            "content_length": 10,
+                                            "server": "",
+                                            "redirect": "",
+                                            "body_prefix_hash": "x" * 16}), \
+         mock.patch.object(sap_sicf_enum, "_write_loot",
+                             return_value="/tmp/x.json"):
+        sap_sicf_enum.enumerate_icm_urls(
+            node, focused=True, threads=1, timeout=0.1,
+            request_sleep_ms=0, rng=random.Random(42),
+            emit_fn=lambda *a, **kw: None)
+    out = capsys.readouterr().out
+    assert "2 ICM port(s) to scan" in out
+    assert "http://h1:50000" in out
+    assert "https://h1:50001" in out
+
+
+def test_enumerate_icm_urls_no_candidates_prints_reason(capsys):
+    """When a node has zero HTTP-labelled ports, the enumerator must
+    say so clearly — not just return an empty summary silently."""
+    node = _node_with_ports("TST", {
+        3200: "diag",            # non-HTTP
+        3300: "gateway",
+    })
+    res = sap_sicf_enum.enumerate_icm_urls(
+        node, emit_fn=lambda *a, **kw: None)
+    out = capsys.readouterr().out
+    assert "no ICM HTTP/HTTPS candidates" in out
+    assert "no_icm_candidates" in res["errors"]
+
+
+def test_route_wraps_run_in_try_except():
+    """The GUI route's _run function must catch any Exception from
+    enumerate_icm_urls and print it to the console instead of letting
+    it die on the daemon thread."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    # Find the enum_webservices _run block
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    assert "try:" in block
+    assert "except Exception" in block
+    assert "SICF enumeration CRASHED" in block
+    assert "traceback" in block.lower()
+
+
+def test_route_progress_callback_uses_adaptive_interval():
+    """Progress callback must fire every ~1/20th of the total, not
+    every 100.  Pins the fix for the live-test gap where 170 paths
+    at interval=100 meant exactly 1 progress line per port."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # Must compute an adaptive interval from total
+    assert "total // 20" in block or "max(1, total" in block
+    # Must track last-progress timestamp for the watchdog
+    assert "last_progress_ts" in block
+    assert "watchdog" in block.lower() or ">=" in block
+
+
+def test_route_progress_has_watchdog_heartbeat():
+    """The progress callback must emit a line at least every 5s even
+    when no new URLs complete — operator sees the scan is alive during
+    slow TLS handshakes or stalled probes."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # 5-second threshold encoded in the callback
+    assert "5.0" in block or "5 " in block
+
+
+def test_bg_task_key_sid_scoped():
+    """_bg task key must be ``<sid>:enum_webservices`` so the GUI
+    activity bar renders ``S4H: Enumerate SICF Webservices`` (the
+    renderer splits on ':' to extract the SID prefix).  Pins the
+    invariant with the top-bar renderer at sapmap_html.py:24293."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    assert '_bg(f"{sid}:enum_webservices"' in block

@@ -187,6 +187,48 @@ Regex at `:24`: `^CVE-\d{4}-\d{3,}\s*—` — CVE as leading token, **em-dash** 
 
 **When it applies:** **always.** Unit tests are never optional, never ❌ on the matrix. If the feature is user-facing it has at least one test file named after its PR or issue number.
 
+## Long-running operations — operator feedback is mandatory
+
+**When it applies:** any backend action whose expected runtime is **> ~5 seconds** (scanner, enumerator, exploit chain, harvester, LPE, hash cracker, bulk RFC call, URL sweep). If in doubt, it probably qualifies.
+
+The operator must see progress as the task runs, not silence followed by a completion line. Silence makes operators click the action twice and file "it's broken" tickets.
+
+**All four signals are required** — a partial subset is not acceptable:
+
+1. **Top-bar active-task tracker.** Register the task via `_bg(f"{sid}:<action>", "Human-readable label", fn)`. The GUI's active-task bar reads the registry and shows the label + a pulse. This is non-negotiable — if a task runs without a `_bg` registration, the operator has no way to see it's alive.
+
+2. **Diagnostic lines at every major phase transition.** Not just start+done. Baseline learning → one line. Per-port start → one line. Per-port done → one line. Per-row completion → one line if the row is a distinct unit (e.g. per-ICM-port, per-instance, per-CVE-sub-probe). Overall done → one summary line with timing + counts + loot paths.
+
+3. **Mid-flight progress lines with the right cadence.** Aim for **10–20 progress lines across the full run**, not one every 100 iterations on a small list. If the total item count is ~170, print every 10 — not every 100 (would only fire once per port). Scale the interval to the total: `interval = max(1, total // 20)`. On a cancellable long run, also emit a line every ~5 s even if no new items completed (operator sees the scan is alive, not deadlocked).
+
+4. **Completion summary line.** Format: `[+] <SID>: <feature> done — <N> <units> in <T>s; <key metric>; loot → <paths>`. The operator reads this line to decide what to do next — it must carry the counts they'd otherwise have to grep the loot file for.
+
+**Example (correct — SICF enumerator after the #322 follow-up fix):**
+
+```
+[*] S4H: SICF URL enumeration starting (focused=True, threads=8, timeout=2.0s, sleep=100ms) ...
+[*] S4H: SICF baseline learned for http://s4hanadev:8080 (7 probes → 1 signature)
+[*] S4H: SICF scanning 170 paths on http://s4hanadev:8080 ...
+[*] S4H: SICF progress 10/170 on http://s4hanadev:8080
+[*] S4H: SICF progress 20/170 on http://s4hanadev:8080
+... (one line every 10 URLs — ~17 lines per port)
+[+] S4H: SICF http://s4hanadev:8080 done — 170 paths probed, 12 responses kept, 3 interesting
+[*] S4H: SICF baseline learned for https://s4hanadev:8000 ...
+... (same pattern for the next port)
+[+] S4H: SICF enumeration done — 340 paths × 2 ports, 24 responses kept, 7 interesting, 4 findings emitted; loot → loot/webservices/S4H/urlscan_*.json
+```
+
+**Example (broken — initial #322 PR):**
+
+```
+[*] S4H: SICF URL enumeration starting (focused=True, threads=8, timeout=2.0s, sleep=100ms) ...
+... (silence for 60+ seconds)
+```
+
+The operator clicked the action twice because they couldn't tell if it was running. **Caught post-merge during live testing** — the regression gap: the progress callback fired every 100 URLs on a 170-path focused scan = exactly 1 progress line per port, rendered invisible by the per-port baseline latency. Fixed in the follow-up PR; this rule exists to prevent re-discovery.
+
+**Not covered here (but expected):** cancel-check inside the worker loop so the operator can stop a runaway scan, and surfacing errors on the findings bus rather than only in logs.
+
 ## Anti-patterns
 
 - **Retrofitting the matrix after the PR is drafted.** Forces awkward conversations about which boxes to skip and tempts you to "just open a follow-up for the report section". Build the matrix FIRST.

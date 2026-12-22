@@ -10951,54 +10951,94 @@ def create_app(api: SAPMAPApi) -> Bottle:
         verify_tls = bool(body.get("verify_tls", True))
 
         def _run():
-            from sap_sicf_enum import enumerate_icm_urls
-            print(f"[*] {sid}: SICF URL enumeration starting "
-                  f"(focused={focused}, threads={threads}, "
-                  f"timeout={timeout}s, sleep={sleep_ms}ms, "
-                  f"verify_tls={verify_tls}) ...")
-
-            def _progress(cur, total):
-                if cur % 100 == 0:
-                    print(f"[*] {sid}: SICF progress {cur}/{total}")
-
-            res = enumerate_icm_urls(
-                node,
-                focused=focused,
-                threads=threads,
-                timeout=timeout,
-                request_sleep_ms=sleep_ms,
-                verify_tls=verify_tls,
-                saprouter=api.state.saprouter_target or "",
-                progress_cb=_progress,
-            )
-            # Persist the summary (NOT the full response list — that
-            # lives in the per-port loot files; interesting_hits is
-            # capped at 500 inside enumerate_icm_urls).
-            node.webservice_scan = {
-                "ts":                res["ts"],
-                "focused":           res["focused"],
-                "scanned_ports":     res["scanned_ports"],
-                "total_paths":       res["total_paths"],
-                "total_hits":        res["total_hits"],
-                "interesting_hits":  res["interesting_hits"],
-                "verb_tampered":     res["verb_tampered"],
-                "server_headers":    res["server_headers"],
-                "truncated":         res["truncated"],
-                "loot_paths":        res["loot_paths"],
-                "findings_emitted":  res["findings_emitted"],
-                "errors":            res["errors"],
-            }
+            # Blanket try/except so an exception in the enumerator
+            # surfaces in the GUI console instead of dying silently on
+            # the daemon thread (where only the host-side terminal
+            # would see it).  First-live-test gap after #361 — the
+            # enumerator printed its "starting" line and then went
+            # silent for the operator because _bg's wrapper catches
+            # nothing.
+            import traceback
             try:
-                api.state.save_snapshot()
-            except Exception:
-                pass
-            print(f"[+] {sid}: SICF enumeration done — "
-                  f"{res['total_hits']} responses kept, "
-                  f"{len(res['interesting_hits'])} interesting, "
-                  f"{res['findings_emitted']} findings emitted; "
-                  f"loot → {res['loot_paths']}")
+                from sap_sicf_enum import enumerate_icm_urls
+                print(f"[*] {sid}: SICF URL enumeration starting "
+                      f"(focused={focused}, threads={threads}, "
+                      f"timeout={timeout}s, sleep={sleep_ms}ms, "
+                      f"verify_tls={verify_tls}) ...")
 
-        _bg(f"{sid}:enum_webservices", "Enumerate SICF Webservices", _run)
+                # Progress callback — fire every ~20 lines across the
+                # whole run (sized to total), never silent, never
+                # spammier than 1/sec.  For 170-path focused mode,
+                # that's every 9 URLs instead of every 100.
+                progress_interval = [1]       # mutable so we can init
+                last_progress_ts = [time.time()]
+                last_progress_cur = [0]
+
+                def _progress(cur, total):
+                    if progress_interval[0] == 1 and total > 0:
+                        progress_interval[0] = max(1, total // 20)
+                    now = time.time()
+                    # Rate-limit: don't print more than once per 0.5s
+                    # on fast LANs, and don't go longer than 5s without
+                    # a line (watchdog heartbeat — operator sees
+                    # scan is alive during slow TLS handshakes).
+                    hit_interval = (cur % progress_interval[0] == 0)
+                    watchdog = (now - last_progress_ts[0] >= 5.0 and
+                                 cur > last_progress_cur[0])
+                    if hit_interval or watchdog:
+                        rate = (cur - last_progress_cur[0]) / max(
+                            0.001, now - last_progress_ts[0])
+                        eta_s = int((total - cur) / max(0.1, rate))
+                        print(f"[*] {sid}: SICF progress {cur}/{total}"
+                              f" ({rate:.0f} req/s, ETA {eta_s}s)")
+                        last_progress_ts[0] = now
+                        last_progress_cur[0] = cur
+
+                res = enumerate_icm_urls(
+                    node,
+                    focused=focused,
+                    threads=threads,
+                    timeout=timeout,
+                    request_sleep_ms=sleep_ms,
+                    verify_tls=verify_tls,
+                    saprouter=api.state.saprouter_target or "",
+                    progress_cb=_progress,
+                )
+                # Persist the summary (NOT the full response list —
+                # that lives in the per-port loot files;
+                # interesting_hits is capped at 500 inside
+                # enumerate_icm_urls).
+                node.webservice_scan = {
+                    "ts":                res["ts"],
+                    "focused":           res["focused"],
+                    "scanned_ports":     res["scanned_ports"],
+                    "total_paths":       res["total_paths"],
+                    "total_hits":        res["total_hits"],
+                    "interesting_hits":  res["interesting_hits"],
+                    "verb_tampered":     res["verb_tampered"],
+                    "server_headers":    res["server_headers"],
+                    "truncated":         res["truncated"],
+                    "loot_paths":        res["loot_paths"],
+                    "findings_emitted":  res["findings_emitted"],
+                    "errors":            res["errors"],
+                }
+                try:
+                    api.state.save_snapshot()
+                except Exception:
+                    pass
+                print(f"[+] {sid}: SICF enumeration done — "
+                      f"{res['total_hits']} responses kept, "
+                      f"{len(res['interesting_hits'])} interesting, "
+                      f"{res['findings_emitted']} findings emitted; "
+                      f"loot → {res['loot_paths']}")
+            except Exception as e:
+                print(f"[-] {sid}: SICF enumeration CRASHED — "
+                      f"{type(e).__name__}: {e}")
+                for line in traceback.format_exc().splitlines():
+                    print(f"[-] {sid}:   {line}")
+
+        _bg(f"{sid}:enum_webservices",
+             "Enumerate SICF Webservices", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/set_wsrfc_override", method="POST")

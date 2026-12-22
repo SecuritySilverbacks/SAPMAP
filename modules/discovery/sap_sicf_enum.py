@@ -473,13 +473,24 @@ def _scan_one_port(host: str, port: int, scheme: str, paths: list, *,
     }
 
     # 1. Baseline-200 learning
+    _port_tag = f"{scheme}://{host}:{port}"
+    print(f"[*] SICF {_port_tag}: learning baseline "
+          f"({_BASELINE_PROBE_COUNT} random-GUID probes, "
+          f"timeout={timeout}s each) ...")
+    _t0 = time.time()
     sigs = _learn_baseline(host, port, use_tls=use_tls,
                             verify_tls=verify_tls, timeout=timeout,
                             saprouter=saprouter, rng=rng)
+    _t_base = time.time() - _t0
     if not sigs:
         result["errors"].append("baseline_probe_all_failed")
+        print(f"[-] SICF {_port_tag}: baseline FAILED after "
+              f"{_t_base:.1f}s — all {_BASELINE_PROBE_COUNT} probes "
+              f"errored; skipping port")
         return result
     result["baseline_signatures"] = sorted(sigs)
+    print(f"[*] SICF {_port_tag}: baseline learned in "
+          f"{_t_base:.1f}s ({len(sigs)} unique signature(s))")
 
     # 2. Capture server header from a well-known path
     r0 = _http_do("GET", host, port, "/sap/public/info",
@@ -508,6 +519,10 @@ def _scan_one_port(host: str, port: int, scheme: str, paths: list, *,
     rng.shuffle(all_paths)
     total = len(all_paths)
     result["paths_tried"] = total
+    print(f"[*] SICF {_port_tag}: scanning {total} paths "
+          f"({threads} threads, sleep={sleep_ms}ms, "
+          f"timeout={timeout}s) ...")
+    _t_scan0 = time.time()
 
     # 5. Worker
     jitter_rng = random.Random(rng.getrandbits(64))
@@ -579,6 +594,14 @@ def _scan_one_port(host: str, port: int, scheme: str, paths: list, *,
         has_rule = len(_rules_for_path(r["path"])) > 0
         return (0 if has_rule else 1, r["status_code"], r["path"])
     result["responses"].sort(key=_sort_key)
+    _t_scan = time.time() - _t_scan0
+    kept = len(result["responses"])
+    interesting_here = sum(1 for r in result["responses"]
+                            if _rules_for_path(r["path"])
+                            or r.get("verb_tamper"))
+    print(f"[+] SICF {_port_tag}: done in {_t_scan:.1f}s — "
+          f"{total} paths probed, {kept} responses kept "
+          f"(baseline-filtered), {interesting_here} interesting")
     return result
 
 
@@ -688,7 +711,13 @@ def enumerate_icm_urls(node, *,
     }
     if not candidates:
         summary["errors"].append("no_icm_candidates")
+        print(f"[-] SICF enumerate_icm_urls: no ICM HTTP/HTTPS "
+              f"candidates on node — nothing to probe")
         return summary
+
+    print(f"[*] SICF enumerate_icm_urls: {len(candidates)} ICM "
+          f"port(s) to scan — "
+          f"{', '.join(f'{s}://{h}:{p}' for h, p, s in candidates)}")
 
     all_responses = []
     for host, port, scheme in candidates:
