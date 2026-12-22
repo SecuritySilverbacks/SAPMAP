@@ -516,6 +516,64 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.cua_idoc_harvest": Remediation(
+        fix_summary=(
+            "Rotate every user password SAPMAP harvested from CUA "
+            "USERCLONE IDocs; restrict RFC access to EDIDC / EDID4 "
+            "/ EDIDD and to EDI_SEGMENTS_GET_ALL on function group "
+            "EDI1"
+        ),
+        fix_steps=[
+            "Force a password reset for every user in the sidecar JSON "
+            "SAPMAP wrote to loot/cua_hashes/.  The BCODE/PASSCODE/"
+            "PWDSALTEDHASH hashes replicated via CUA are equivalent "
+            "to a USR02 read — treat them as compromised.",
+            "Restrict S_TABU_NAM / S_TABU_DIS on auth-group 'EC' "
+            "(and on tables EDIDC / EDID4 / EDIDD specifically) to "
+            "the IDoc-admin role only.  No interactive or RFC-user "
+            "account should be able to RFC_READ_TABLE EDIDC / EDID4 "
+            "/ EDIDD.",
+            "Restrict S_RFC on function group EDI1 to the central-"
+            "CUA ↔ child-CUA communication user only.  EDI1 exposes "
+            "EDI_SEGMENTS_GET_ALL, EDI_DOCUMENT_OPEN_FOR_READ, and "
+            "EDI_DOCUMENT_CLOSE_READ — the RFC-remote primitives "
+            "SAPMAP's Route A uses to read IDoc segment data.  "
+            "IDOC_READ_COMPLETELY is no longer RFC-remote, so S_RFC "
+            "on EDI1 for this group of FMs is the real boundary.  "
+            "Dialog and non-CUA RFC users must not hold it.",
+            "Add a SAL / change-document alert for "
+            "EDI_SEGMENTS_GET_ALL calls and for RFC_READ_TABLE calls "
+            "against EDIDC / EDID4 / EDIDD so a future harvest is "
+            "noticed in real time.",
+            "On the central CUA system, archive or purge the "
+            "USERCLONE IDoc backlog older than the operational need "
+            "— the hash material only exists because the IDoc "
+            "history keeps it around.",
+        ],
+        verification=[
+            "From a non-admin user, attempt RFC_READ_TABLE on EDIDC "
+            "with MESTYP='USERCLONE' — expect S_TABU_NAM failure.",
+            "From the same user, call EDI_DOCUMENT_OPEN_FOR_READ "
+            "followed by EDI_SEGMENTS_GET_ALL on one of the "
+            "harvested DOCNUMs — expect S_RFC on EDI1 failure.  Do "
+            "NOT test IDOC_READ_COMPLETELY — that FM is no longer "
+            "RFC-remote and returns CALL_FUNCTION_NOT_REMOTE "
+            "regardless of the S_RFC configuration.",
+            "Re-run SAPMAP → Harvest CUA IDoc Hashes; expect '0 "
+            "records with harvestable password material' with the "
+            "EDI1 / S_TABU_NAM denial surfaced to the operator.",
+        ],
+        refs=[
+            _note(1458262),     # password hashing
+            _note(2293011),     # UCON / RFC hardening
+            _attack("T1003"),
+            _attack("T1552.001"),
+        ],
+        requires_restart=False,
+        effort_minutes=180,    # touches every replicated user
+        severity_if_delayed="CRITICAL",
+    ),
+
     "creds.abap_secstore": Remediation(
         fix_summary=(
             "Rotate every credential SAPMAP extracted from RSECTAB; "
