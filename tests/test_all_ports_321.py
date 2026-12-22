@@ -719,3 +719,243 @@ def test_pass3_progress_counter_includes_extra_tcp_open(capsys):
     assert "50 non-SAP" in out, (
         "Follow-up #321: scan summary must surface the extra_tcp_open "
         "count (50 non-SAP opens), not just the SAP-classified count.")
+
+
+# ---------------------------------------------------------------------------
+# Issue #321 follow-up (3rd pass) — SAP ICM SMTP fingerprint.
+#
+# Operator reported that port 25000 on their S/4HANA box was a legitimate
+# SAP service — the ICM's SMTP plugin, used for SAPmail / SO01 outbound.
+# SMICM transaction confirmed PROT=SMTP on 25000.  The SAP ICM uses a
+# deliberately generic "220 ... ESMTP service ready" banner with a minimal
+# EHLO (DSN + PIPELINING only), which previously got dropped to
+# extra_tcp_open because it looked like Postfix.
+#
+# The _verify_sap_icm_smtp probe uses a two-stage check (banner regex +
+# EHLO MTA-blacklist) to correctly identify SAP ICM SMTP endpoints
+# without triggering on real MTAs.
+# ---------------------------------------------------------------------------
+
+
+def _fake_smtp_server_sock(banner: bytes, ehlo_response: bytes):
+    """Build a mock socket object that acts like an SMTP server:
+    send banner immediately, then reply to EHLO with ehlo_response,
+    then accept QUIT.  Returns a factory suitable for patching
+    socket.create_connection."""
+    class FakeSock:
+        def __init__(self, banner, ehlo):
+            self._banner_pending = banner
+            self._ehlo = ehlo
+            self._sent = b""
+            self._mode = "banner"   # banner → ehlo → closed
+
+        def settimeout(self, _t): pass
+
+        def sendall(self, data):
+            self._sent += data
+            # Pivot regardless of current mode — the probe reads the
+            # banner first (which drains it and leaves us in
+            # 'waiting'), then sends EHLO.  We need to accept EHLO
+            # out of 'waiting', not just out of 'banner'.
+            if b"EHLO" in self._sent and self._ehlo:
+                self._mode = "ehlo"
+            elif b"QUIT" in self._sent:
+                self._mode = "closed"
+
+        def recv(self, n):
+            if self._mode == "banner":
+                out = self._banner_pending[:n]
+                self._banner_pending = self._banner_pending[n:]
+                if not self._banner_pending:
+                    # Server waits for client input after banner — simulate
+                    # by returning b"" when drained
+                    self._mode = "waiting"
+                return out
+            if self._mode == "ehlo":
+                out = self._ehlo[:n]
+                self._ehlo = self._ehlo[n:]
+                if not self._ehlo:
+                    self._mode = "waiting"
+                return out
+            return b""
+
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def close(self): pass
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def make_conn(addr, timeout=0):
+        yield FakeSock(banner, ehlo_response)
+
+    return make_conn
+
+
+def test_verify_sap_icm_smtp_accepts_real_sap_banner():
+    """The operator-reported S/4HANA case: port 25000 serves SAP
+    ICM SMTP with exactly this banner + EHLO shape."""
+    from sapmap_scanner import _verify_sap_icm_smtp
+    conn = _fake_smtp_server_sock(
+        banner=b"220 s4hanadev.mooo.com ESMTP service ready\r\n",
+        ehlo_response=(b"250-s4hanadev.mooo.com\r\n"
+                        b"250-DSN\r\n"
+                        b"250 PIPELINING\r\n"))
+    with patch("socket.create_connection", side_effect=conn):
+        assert _verify_sap_icm_smtp("10.0.0.1", 25000, timeout=1.0) is True
+
+
+def test_verify_sap_icm_smtp_rejects_postfix():
+    """Postfix identifies itself in both the banner (`ESMTP Postfix`)
+    AND the EHLO extension list (SIZE, STARTTLS, AUTH).  Either marker
+    is enough to reject.  Pin against false-positive on standard MTAs."""
+    from sapmap_scanner import _verify_sap_icm_smtp
+    conn = _fake_smtp_server_sock(
+        banner=b"220 mail.example.com ESMTP Postfix (Ubuntu)\r\n",
+        ehlo_response=(b"250-mail.example.com\r\n"
+                        b"250-PIPELINING\r\n"
+                        b"250-SIZE 10240000\r\n"
+                        b"250-STARTTLS\r\n"
+                        b"250-AUTH PLAIN LOGIN\r\n"
+                        b"250 8BITMIME\r\n"))
+    with patch("socket.create_connection", side_effect=conn):
+        assert _verify_sap_icm_smtp("10.0.0.1", 25, timeout=1.0) is False
+
+
+def test_verify_sap_icm_smtp_rejects_sendmail():
+    """Sendmail puts its version in the banner."""
+    from sapmap_scanner import _verify_sap_icm_smtp
+    conn = _fake_smtp_server_sock(
+        banner=b"220 mail.example.com ESMTP Sendmail 8.17.1; Mon, 1 Jan 2026\r\n",
+        ehlo_response=(b"250-mail.example.com\r\n"
+                        b"250 PIPELINING\r\n"))
+    with patch("socket.create_connection", side_effect=conn):
+        assert _verify_sap_icm_smtp("10.0.0.1", 25, timeout=1.0) is False
+
+
+def test_verify_sap_icm_smtp_rejects_exim():
+    from sapmap_scanner import _verify_sap_icm_smtp
+    conn = _fake_smtp_server_sock(
+        banner=b"220 mail.example.com ESMTP Exim 4.96 Mon, 01 Jan 2026 10:00:00 +0000\r\n",
+        ehlo_response=(b"250-mail.example.com\r\n"
+                        b"250 PIPELINING\r\n"))
+    with patch("socket.create_connection", side_effect=conn):
+        assert _verify_sap_icm_smtp("10.0.0.1", 25, timeout=1.0) is False
+
+
+def test_verify_sap_icm_smtp_rejects_generic_banner_with_mta_ehlo():
+    """Even if a hypothetical MTA happens to use the generic 'ESMTP
+    service ready' banner, the EHLO MTA-marker blacklist catches
+    STARTTLS / SIZE / AUTH and rejects it.  Defense in depth."""
+    from sapmap_scanner import _verify_sap_icm_smtp
+    conn = _fake_smtp_server_sock(
+        banner=b"220 generic.example.com ESMTP service ready\r\n",
+        ehlo_response=(b"250-generic.example.com\r\n"
+                        b"250-PIPELINING\r\n"
+                        b"250-STARTTLS\r\n"
+                        b"250 SIZE 102400\r\n"))
+    with patch("socket.create_connection", side_effect=conn):
+        assert _verify_sap_icm_smtp("10.0.0.1", 25, timeout=1.0) is False
+
+
+def test_verify_sap_icm_smtp_rejects_non_smtp_banner():
+    """SSH / HTTP / anything that doesn't start with '220 ' is
+    immediately rejected."""
+    from sapmap_scanner import _verify_sap_icm_smtp
+    for banner in (b"SSH-2.0-OpenSSH_8.9\r\n",
+                   b"HTTP/1.1 200 OK\r\n\r\n",
+                   b""):
+        conn = _fake_smtp_server_sock(banner, b"")
+        with patch("socket.create_connection", side_effect=conn):
+            assert _verify_sap_icm_smtp(
+                "10.0.0.1", 22, timeout=1.0) is False, (
+                f"Should reject non-SMTP banner {banner!r}")
+
+
+def test_fingerprint_unknown_port_dispatches_to_icm_smtp():
+    """Pass-3 dispatcher must call _verify_sap_icm_smtp before
+    falling through to WD/ICM HTTP — ports like 25000 (operator-
+    reported) must classify as icm_smtp, not get discarded as
+    non-SAP."""
+    with patch.object(sapmap_scanner, "_verify_sap_icm_smtp",
+                       return_value=True) as m_smtp, \
+         patch.object(sapmap_scanner,
+                      "fingerprint_wd_with_scheme_fallback") as m_wd:
+        svc, extra = fingerprint_unknown_port(
+            "10.0.0.1", 25000, timeout=1.0)
+        assert m_smtp.called, (
+            "Pass-3 dispatcher must call _verify_sap_icm_smtp for "
+            "port 25000 (SAP ICM SMTP range)")
+        assert svc == "icm_smtp"
+        assert extra["source"] == "all_ports_pass3"
+        # Must NOT have fallen through to the WD/ICM HTTP probe
+        assert not m_wd.called, (
+            "Positive SMTP hit should short-circuit before the WD/ICM "
+            "HTTP fallback (saves ~2s per port)")
+
+
+def test_fingerprint_unknown_port_smtp_rejected_falls_to_wd_icm():
+    """When the SMTP probe rejects (port isn't SAP ICM SMTP), the
+    dispatcher falls through to the WD/ICM HTTP fingerprint as
+    before.  Non-regression pin for the base dispatcher behaviour."""
+    with patch.object(sapmap_scanner, "_verify_sap_icm_smtp",
+                       return_value=False) as m_smtp, \
+         patch.object(sapmap_scanner,
+                      "fingerprint_wd_with_scheme_fallback",
+                      return_value=({"is_wd": False,
+                                      "is_sap_icm": True}, False)) as m_wd:
+        svc, extra = fingerprint_unknown_port(
+            "10.0.0.1", 9080, timeout=1.0)
+        assert m_smtp.called
+        assert m_wd.called
+        assert svc == "icm_candidate"
+
+
+def test_fingerprint_unknown_port_smtp_only_fires_above_1024():
+    """Don't SMTP-probe reserved ports below 1024 that already have
+    their own branch (DIAG / gateway / etc.).  Pin that the SMTP
+    check is correctly port-gated."""
+    with patch.object(sapmap_scanner, "_verify_sap_icm_smtp") as m_smtp, \
+         patch.object(sapmap_scanner, "_verify_sap_diag",
+                      return_value=False), \
+         patch.object(sapmap_scanner, "_verify_saprouter",
+                      return_value=False):
+        # Dispatcher range — SMTP must NOT be tried (DIAG branch fires)
+        fingerprint_unknown_port("10.0.0.1", 3250, timeout=1.0)
+        assert not m_smtp.called, (
+            "SMTP probe must not be fired for ports already handled "
+            "by other branches (3200-3299 → DIAG)")
+
+
+def test_pass3_recognises_icm_smtp_end_to_end():
+    """End-to-end: Pass 3 finds a port open on 25000, the probe
+    classifies it as icm_smtp, and it lands in open_ports (NOT
+    extra_tcp_open).  This is the operator-reported scenario the
+    whole follow-up exists to fix."""
+    def fake_scan_port(host, port, timeout, saprouter=""):
+        return port == 25000 and timeout < 0.05
+
+    def fake_fp(host, port, timeout, saprouter=""):
+        if port == 25000:
+            return ("icm_smtp", {"source": "all_ports_pass3",
+                                   "note": "SAP ICM SMTP (SAPmail)",
+                                   "inst": "XX"})
+        return (None, None)
+
+    with patch.object(sapmap_scanner, "_scan_port",
+                       side_effect=fake_scan_port), \
+         patch.object(sapmap_scanner, "fingerprint_unknown_port",
+                      side_effect=fake_fp):
+        result = fast_scan_host(
+            "10.0.0.1", instance_range=(0, 1), timeout=0.1,
+            threads=4, skip_quick_check=True,
+            all_ports=True, port_range=(24000, 26000),
+            all_ports_timeout=0.01, all_ports_threads=16)
+
+    assert 25000 in result["open_ports"], (
+        "Operator case (#321 follow-up): port 25000 with SAP ICM "
+        "SMTP must land in open_ports, not extra_tcp_open.")
+    assert result["open_ports"][25000]["service"] == "icm_smtp"
+    assert 25000 not in result.get("extra_tcp_open", []), (
+        "SAP-classified port must not ALSO appear in extra_tcp_open")
+    assert result["has_sap"] is True
