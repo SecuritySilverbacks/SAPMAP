@@ -2290,3 +2290,141 @@ def test_set_wd_port_protocol_helper_flips_port_label():
     _set_wd_port_protocol(n, 8011, False)
     assert inst.ports[8011] == "wd_http"
 
+
+# ---------------------------------------------------------------------------
+# Follow-up to issue #321 / PR #359: candidate selection in
+# check_cve_2022_22536 must skip non-HTTP ``icm_*`` protocol labels.
+#
+# After PR #359 added SAP ICM SMTP detection (``icm_smtp``), the ICMAD
+# candidate-selection glob at sapmap_scanner.py:3936 — which matches
+# ``any(tag in svc_low for tag in ("icm", "http", "wd", "webdisp"))``
+# — false-positive matched ``icm_smtp`` (because "icm" is a substring).
+# Live-reported: ICMAD probed port 25000 with an HTTP smuggle, the SMTP
+# command parser swallowed it, and the probe hung for 12s.
+#
+# ICMAD is HTTP-only; nothing to smuggle against SMTP / FTP / P4 /
+# IIOP / DIAG / gateway.  Candidate selection now rejects those labels
+# up front.
+# ---------------------------------------------------------------------------
+
+
+def _node_with_services(sid, port_service_map):
+    """Minimal SAPNode with one instance whose ports carry the given
+    (port, service_label) pairs."""
+    from sapmap_models import SAPNode, InstanceInfo
+    node = SAPNode(sid=sid, system_type="ABAP",
+                    hostname="s4hanadev", ip="10.0.0.1")
+    inst = InstanceInfo(instance_nr="00", hostname="s4hanadev",
+                         ip="10.0.0.1", ports=dict(port_service_map))
+    node.instances = [inst]
+    return node
+
+
+def _collect_icmad_candidates(node):
+    """Call into sapmap_scanner.check_cve_2022_22536 but stub out:
+      * _scan_port so TCP connect is bypassed (test node has no real ports)
+      * assess_icmad so we observe ONLY the candidate-selection step
+        (the thing the port-label glob gates).
+    Returns the list of (host, port, use_https) that would be probed."""
+    import sapmap_scanner
+    captured = []
+
+    def fake_assess(host, port, **kw):
+        use_https = bool(kw.get("https", False))
+        captured.append((host, port, use_https))
+        return {"verdict": "patched", "severity": None,
+                "probe": {}, "patch_status": {}}
+
+    def fake_scan_port(host, port, timeout, saprouter=""):
+        return True   # every candidate "passes" the TCP pre-check
+
+    with monkeypatch_module("sap_cve_2022_22536", "assess_icmad",
+                              fake_assess), \
+         monkeypatch_module("sapmap_scanner", "_scan_port",
+                              fake_scan_port):
+        sapmap_scanner.check_cve_2022_22536(node, timeout=0.1)
+    return captured
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def monkeypatch_module(mod_name, attr, new_value):
+    """Tiny shim for direct attribute monkeypatching without the
+    pytest monkeypatch fixture (keeps the test self-contained)."""
+    import importlib
+    import sys
+    mod = sys.modules.get(mod_name) or importlib.import_module(mod_name)
+    old = getattr(mod, attr, None)
+    setattr(mod, attr, new_value)
+    try:
+        yield
+    finally:
+        if old is not None:
+            setattr(mod, attr, old)
+
+
+def test_icmad_candidate_selection_includes_icm_http_https():
+    """Baseline: real ICM HTTP/HTTPS labels are picked up."""
+    node = _node_with_services("S4H", {
+        8000: "icm_https",
+        8080: "icm_http",
+    })
+    cands = _collect_icmad_candidates(node)
+    ports = {(p, https) for (_h, p, https) in cands}
+    assert (8000, True) in ports
+    assert (8080, False) in ports
+
+
+def test_icmad_candidate_selection_skips_icm_smtp():
+    """Follow-up to PR #359: ``icm_smtp`` must NOT be probed by ICMAD.
+
+    Pre-fix: the glob ``any(tag in svc_low for tag in ("icm", ...))``
+    matched "icm" inside "icm_smtp" and probed port 25000 with an HTTP
+    smuggle, causing a 12-second hang when the SMTP command parser
+    swallowed the HTTP request without replying.
+    """
+    node = _node_with_services("S4H", {
+        25000: "icm_smtp",       # SAP ICM SMTP (PR #359)
+        8000: "icm_https",
+    })
+    cands = _collect_icmad_candidates(node)
+    ports = {p for (_h, p, _https) in cands}
+    assert 25000 not in ports, (
+        "icm_smtp port must be excluded from ICMAD candidates — "
+        "ICMAD is HTTP-only.  Follow-up to PR #359.")
+    # The real HTTP port must still be probed
+    assert 8000 in ports
+
+
+def test_icmad_candidate_selection_skips_other_non_http_icm_labels():
+    """Future-proof: any non-HTTP SAP protocol that might share the
+    ``icm_`` prefix (mail, ftp, p4, iiop) is also excluded."""
+    node = _node_with_services("S4H", {
+        25000: "icm_smtp",
+        26000: "icm_mail",
+        27000: "icm_ftp",
+        50004: "icm_p4",
+        50002: "icm_iiop",
+        3200: "diag",
+        3300: "gateway",
+        3901: "ms_internal",
+        3601: "sapms",
+        8000: "icm_https",       # must still land
+    })
+    cands = _collect_icmad_candidates(node)
+    ports = {p for (_h, p, _https) in cands}
+    assert 25000 not in ports
+    assert 26000 not in ports
+    assert 27000 not in ports
+    assert 50004 not in ports
+    assert 50002 not in ports
+    assert 3200 not in ports
+    assert 3300 not in ports
+    assert 3901 not in ports
+    assert 3601 not in ports
+    assert 8000 in ports, (
+        "The real HTTPS ICM port must still be probed — don't throw "
+        "the baby out with the bathwater.")
+
