@@ -869,6 +869,25 @@ def test_route_progress_has_watchdog_heartbeat():
     assert "5.0" in block or "5 " in block
 
 
+def test_route_saprouter_source_is_node_not_state():
+    """Operator-reported crash on first live run of the follow-up PR:
+    ``AttributeError: 'SAPMAPState' object has no attribute
+    'saprouter_target'`` — the route was reading a state-level attribute
+    that doesn't exist.  The real saprouter attribute is per-NODE
+    (``SAPNode.saprouter``).  Pin the fix so no future refactor
+    reintroduces the state-level read."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # Must read saprouter from the node (via getattr-with-default to
+    # tolerate older state files that may lack the field)
+    assert 'getattr(node, "saprouter"' in block
+    # Must NOT read the non-existent state-level attribute
+    assert "api.state.saprouter_target" not in block
+    assert "state.saprouter_target" not in block
+
+
 def test_bg_task_key_sid_scoped():
     """_bg task key must be ``<sid>:enum_webservices`` so the GUI
     activity bar renders ``S4H: Enumerate SICF Webservices`` (the

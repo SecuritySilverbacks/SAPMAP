@@ -11001,7 +11001,7 @@ def create_app(api: SAPMAPApi) -> Bottle:
                     timeout=timeout,
                     request_sleep_ms=sleep_ms,
                     verify_tls=verify_tls,
-                    saprouter=api.state.saprouter_target or "",
+                    saprouter=getattr(node, "saprouter", "") or "",
                     progress_cb=_progress,
                 )
                 # Persist the summary (NOT the full response list —
