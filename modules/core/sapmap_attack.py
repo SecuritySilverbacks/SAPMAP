@@ -95,6 +95,8 @@ TECHNIQUES: Dict[str, Dict] = {
     "T1526":     {"name": "Cloud Service Discovery",        "tactic": "TA0007"},
     "T1654":     {"name": "Log Enumeration",                "tactic": "TA0007"},
     "T1592":     {"name": "Gather Victim Host Information", "tactic": "TA0043"},
+    "T1595":     {"name": "Active Scanning",                "tactic": "TA0043"},
+    "T1595.002": {"name": "Vulnerability Scanning",         "tactic": "TA0043", "sub_of": "T1595"},
 
     # Initial Access
     "T1190":     {"name": "Exploit Public-Facing Application", "tactic": "TA0001"},
@@ -219,6 +221,11 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     "recon.scc_relay":           ["T1018"],
     "recon.btp_subaccount_enum": ["T1526"],
     "recon.saprouter_info":      ["T1018", "T1592"],
+    # SICF / ICM webservice enumeration (issue #322) — probes a curated
+    # list of SAP URL paths on every ICM HTTP/HTTPS port, baseline-200
+    # subtracts default-error handlers, and HEAD-verb-tampers on 401
+    # responses.  Pure active scanning + public-app surface mapping.
+    "recon.sicf_enum":           ["T1595.002", "T1190"],
     # MS text/dump info disclosure (issue #48) — the Message Server
     # HTTP endpoint returns ms/* profile parameters and precise kernel
     # build identity to any unauthenticated client when the ACL is

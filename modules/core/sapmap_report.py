@@ -2415,6 +2415,167 @@ def _logon_banners_section(state: SAPMAPState) -> list:
     return out
 
 
+def _sicf_scan_section(state: SAPMAPState) -> list:
+    """Issue #322 — SICF / ICM webservice enumeration summary.
+
+    Reads ``node.webservice_scan`` populated by the
+    ``/api/node/<sid>/enum_webservices`` route.  Markdown renderer:
+    one-line KPI per SID + the top-3 HIGH findings; full URL table
+    lives in ``loot/webservices/<SID>/urlscan_*.json`` (operators
+    read it there to keep report size bounded).  Review finding #13:
+    Markdown has no collapsible mechanism outside HTML <details>
+    tags, so the Markdown report is deliberately compact; the HTML
+    renderer below uses <details><summary> for the full per-URL list.
+    """
+    nodes_with_scan = [n for n in state.nodes.values()
+                        if (getattr(n, "webservice_scan", {}) or {}).get("ts")]
+    if not nodes_with_scan:
+        return []
+    out: list = []
+    out.append("## SICF / ICM Webservice Enumeration (issue #322)")
+    out.append("")
+    out.append(
+        "Pre-auth SICF URL enumeration — walks every "
+        "`icm_http` / `icm_https` / `wd_http` / `wd_https` / "
+        "`java_http` / `java_https` port on each node, probes a "
+        "curated SAP path list (focused: ~170 paths; full: 1633 "
+        "paths from the Metasploit wordlist), baseline-200 subtracts "
+        "default-error handlers, and HEAD-verb-tampers on 401 "
+        "responses.  Per-port JSON with the full response list "
+        "lives in `loot/webservices/<SID>/urlscan_*.json` (mode "
+        "0600, operator-only).  No credentials are sent.")
+    out.append("")
+    total_hits = sum(int((n.webservice_scan or {}).get("total_hits", 0))
+                      for n in nodes_with_scan)
+    total_interesting = sum(
+        len((n.webservice_scan or {}).get("interesting_hits", []))
+        for n in nodes_with_scan)
+    total_tamper = sum(int((n.webservice_scan or {}).get("verb_tampered", 0))
+                        for n in nodes_with_scan)
+    total_findings = sum(
+        int((n.webservice_scan or {}).get("findings_emitted", 0))
+        for n in nodes_with_scan)
+    out.extend(_stat_table([
+        ("Nodes enumerated", str(len(nodes_with_scan))),
+        ("Total responses kept (baseline-filtered)", str(total_hits)),
+        ("Interesting URLs across all nodes", str(total_interesting)),
+        ("HEAD verb-tamper bypasses", str(total_tamper)),
+        ("Findings emitted", str(total_findings)),
+    ]))
+    out.append("")
+    for n in sorted(nodes_with_scan, key=lambda x: x.sid):
+        ws = n.webservice_scan or {}
+        interesting = list(ws.get("interesting_hits", []))
+        interesting.sort(key=lambda r: ({"HIGH": 0, "MEDIUM": 1,
+                                           "INFO": 2}.get(r.get("severity", "INFO"), 3),
+                                          r.get("path", "")))
+        high = [r for r in interesting if r.get("severity") == "HIGH"]
+        total = len(interesting)
+        loot_paths = ws.get("loot_paths", []) or []
+        out.append(f"### {_esc(n.sid)} — {total} interesting URL(s)")
+        out.append("")
+        out.append(f"* Last run (UTC): `{_esc(ws.get('ts', '?'))}`")
+        out.append(f"* Focused mode: `{ws.get('focused', True)}`")
+        out.append(f"* Paths probed: `{ws.get('total_paths', '?')}` × "
+                    f"{len(ws.get('scanned_ports', []))} port(s)")
+        out.append(f"* Responses kept: `{ws.get('total_hits', 0)}`  "
+                    f"| HIGH: `{len(high)}`  "
+                    f"| Verb-tamper: `{ws.get('verb_tampered', 0)}`")
+        if ws.get("truncated"):
+            out.append(
+                "* _Interesting list truncated to 500 entries — "
+                "see loot JSON for the full list._")
+        for lp in loot_paths:
+            out.append(f"* Loot: `{_esc(lp)}`")
+        out.append("")
+        if high:
+            out.append("**Top HIGH findings:**")
+            out.append("")
+            out.append("| Scheme | Port | Path | Status | CVE | Name |")
+            out.append("| --- | --- | --- | --- | --- | --- |")
+            for r in high[:3]:
+                out.append(
+                    f"| {_esc(r.get('scheme', ''))} "
+                    f"| {r.get('port', '')} "
+                    f"| `{_esc(r.get('path', ''))}` "
+                    f"| {r.get('status_code', '')} "
+                    f"| {_esc(r.get('cve', '') or '—')} "
+                    f"| {_esc(r.get('name', ''))} |")
+            if len(high) > 3:
+                out.append(f"_... and {len(high) - 3} more HIGH "
+                            f"findings — see loot JSON._")
+            out.append("")
+    return out
+
+
+def _html_sicf_scan_section(state: SAPMAPState) -> str:
+    """HTML variant of _sicf_scan_section — uses <details><summary>
+    for per-SID collapsibility (Markdown has no native fold)."""
+    nodes_with_scan = [n for n in state.nodes.values()
+                        if (getattr(n, "webservice_scan", {}) or {}).get("ts")]
+    if not nodes_with_scan:
+        return ""
+    import html as _html
+    parts: list = []
+    parts.append('<section id="sicf-scan">')
+    parts.append('<h2>SICF / ICM Webservice Enumeration '
+                  '(issue #322)</h2>')
+    parts.append('<p style="color:#8b949e">'
+                  'Pre-auth SICF URL enumeration.  '
+                  'Full per-URL JSON in '
+                  '<code>loot/webservices/&lt;SID&gt;/</code>.</p>')
+    total_hits = sum(int((n.webservice_scan or {}).get("total_hits", 0))
+                      for n in nodes_with_scan)
+    total_interesting = sum(
+        len((n.webservice_scan or {}).get("interesting_hits", []))
+        for n in nodes_with_scan)
+    total_findings = sum(
+        int((n.webservice_scan or {}).get("findings_emitted", 0))
+        for n in nodes_with_scan)
+    parts.append(
+        f'<p>Nodes: <b>{len(nodes_with_scan)}</b>, '
+        f'responses kept: <b>{total_hits}</b>, '
+        f'interesting: <b>{total_interesting}</b>, '
+        f'findings: <b>{total_findings}</b>.</p>')
+    for n in sorted(nodes_with_scan, key=lambda x: x.sid):
+        ws = n.webservice_scan or {}
+        interesting = list(ws.get("interesting_hits", []))
+        interesting.sort(key=lambda r: ({"HIGH": 0, "MEDIUM": 1,
+                                           "INFO": 2}.get(r.get("severity", "INFO"), 3),
+                                          r.get("path", "")))
+        total = len(interesting)
+        parts.append(f'<details><summary><b>{_html.escape(n.sid)}</b> '
+                      f'— {total} interesting URL(s)</summary>')
+        parts.append(
+            '<table><tr><th>Sev</th><th>Scheme</th><th>Port</th>'
+            '<th>Path</th><th>Status</th><th>CVE</th>'
+            '<th>Name</th><th>Redirect</th></tr>')
+        for r in interesting:
+            cls = r.get("severity", "INFO").lower()
+            parts.append(
+                f'<tr class="sev-{cls}">'
+                f'<td>{_html.escape(r.get("severity", ""))}</td>'
+                f'<td>{_html.escape(r.get("scheme", ""))}</td>'
+                f'<td>{r.get("port", "")}</td>'
+                f'<td><code>{_html.escape(r.get("path", ""))}</code></td>'
+                f'<td>{r.get("status_code", "")}</td>'
+                f'<td>{_html.escape(r.get("cve", "") or "")}</td>'
+                f'<td>{_html.escape(r.get("name", ""))}</td>'
+                f'<td>{_html.escape(r.get("redirect", "") or "")}</td>'
+                f'</tr>')
+        parts.append('</table>')
+        for lp in ws.get("loot_paths", []) or []:
+            parts.append(f'<p style="font-size:12px;color:#8b949e">'
+                          f'Loot: <code>{_html.escape(lp)}</code></p>')
+        if ws.get("truncated"):
+            parts.append('<p style="color:#f85149">Interesting list '
+                          'truncated to 500 entries — see loot JSON '
+                          'for the full list.</p>')
+        parts.append('</details>')
+    parts.append('</section>')
+    return "\n".join(parts)
+
+
 def _html_logon_banners_section(state: SAPMAPState) -> str:
     """HTML variant of _logon_banners_section.  Returns ``''`` when
     there are no sweeps on record so the TOC entry is gated by
@@ -3442,6 +3603,11 @@ def build_markdown_report(state: SAPMAPState,
     logon_banners_section = _logon_banners_section(state)
     if logon_banners_section:
         sections.extend(logon_banners_section)
+        sections.append("---")
+        sections.append("")
+    sicf_section = _sicf_scan_section(state)
+    if sicf_section:
+        sections.extend(sicf_section)
         sections.append("---")
         sections.append("")
     sections.extend(_per_system_table(state))
@@ -6099,6 +6265,7 @@ def build_html_report(state: SAPMAPState,
     evasion_html = _html_evasion_section(state)
     pwspray_section_html = _html_pwspray_section(state)
     logon_banners_section_html = _html_logon_banners_section(state)
+    sicf_scan_section_html = _html_sicf_scan_section(state)
 
     # Table of contents — one row per section that actually rendered.
     # Section IDs match the anchors on the <section id="..."> tags
@@ -6118,6 +6285,8 @@ def build_html_report(state: SAPMAPState,
                               bool(pwspray_section_html)),
         ("sec-logon-banners", "🔍 Logon-banner secrets",
                               bool(logon_banners_section_html)),
+        ("sicf-scan",         "🔭 SICF webservice enum",
+                              bool(sicf_scan_section_html)),
         ("sec-inventory",     "🗺️ Landscape inventory",   True),
         ("sec-credentials",   "🔑 Recovered credentials", True),
         ("sec-capability",    "📊 User capability inventory",
@@ -6419,6 +6588,8 @@ def build_html_report(state: SAPMAPState,
   {pwspray_section_html}
 
   {logon_banners_section_html}
+
+  {sicf_scan_section_html}
 
   <section id="sec-inventory">
     <h2>🗺️ Landscape inventory</h2>

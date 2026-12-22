@@ -1285,6 +1285,18 @@ class SAPNode:
     # cross-session audit trail.
     logon_banner_scan: dict = field(default_factory=dict)
     logon_banner_findings: list = field(default_factory=list)
+    # Issue #322 — SICF / ICM webservice enumeration summary.  Keys:
+    # ts (UTC YYYYMMDD_HHMMSS), focused (bool), scanned_ports (list of
+    # per-port dicts), total_paths (int), total_hits (int),
+    # interesting_hits (capped at 500 — ``truncated=True`` when the
+    # cap bit), verb_tampered (int), server_headers (dict),
+    # loot_paths (list of per-port 0600 JSON files), truncated (bool),
+    # findings_emitted (int), errors (list).
+    #
+    # Full per-URL dump lives in the loot files — this dict is the
+    # state-file-safe summary.  Round-trip pinned by
+    # tests/test_sicf_enum_322.py::test_state_backward_compat_322.
+    webservice_scan: dict = field(default_factory=dict)
 
     # Computed helpers
     def has_access(self) -> bool:
@@ -1778,6 +1790,7 @@ class SAPNode:
             "logon_banner_scan": dict(self.logon_banner_scan or {}),
             "logon_banner_findings": list(
                 self.logon_banner_findings or []),
+            "webservice_scan": dict(self.webservice_scan or {}),
             "suppressed_instance_nrs": sorted(
                 self.suppressed_instance_nrs or set()),
             "suppressed_instance_cache": self._suppressed_cache_to_dict(),
@@ -1968,6 +1981,7 @@ class SAPNode:
             logon_banner_scan=dict(d.get("logon_banner_scan", {}) or {}),
             logon_banner_findings=list(
                 d.get("logon_banner_findings", []) or []),
+            webservice_scan=dict(d.get("webservice_scan", {}) or {}),
             suppressed_instance_nrs=set(
                 cls._norm_inst_nr(x)
                 for x in (d.get("suppressed_instance_nrs", []) or [])),

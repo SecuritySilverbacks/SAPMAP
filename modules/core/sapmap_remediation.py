@@ -1438,6 +1438,59 @@ CATALOG: Dict[str, Remediation] = {
         effort_minutes=480,    # PKI setup is the slow part
         severity_if_delayed="HIGH",
     ),
+
+    "recon.sicf_enum": Remediation(
+        fix_summary=(
+            "Lock down exposed SICF nodes surfaced by the webservice "
+            "enumeration — close unused services, enforce auth, bind "
+            "admin pages to localhost"
+        ),
+        fix_steps=[
+            "Walk every URL in loot/webservices/<SID>/urlscan_*.json "
+            "and in the node.webservice_scan.interesting_urls list.  "
+            "Deactivate every SICF node whose business function is "
+            "already covered by another endpoint or by a Web "
+            "Dispatcher fronted deployment (transaction SICF → "
+            "service → Deactivate).",
+            "For every endpoint the enumeration reports under HIGH "
+            "(admin pages: /sap/admin, /sap/wdisp/admin, "
+            "/sap/hana/xs/admin): bind the handler to localhost via "
+            "the matching icm/HTTP/mod_* parameter, or restrict via "
+            "icm/HTTP/auth_* rules to the operations-network IP range "
+            "(SAP Notes 1451753, 2165583).",
+            "For every endpoint reported at MEDIUM (WebDynpro test "
+            "apps, SOAP RFC, SCIM, NWA): check whether the handler is "
+            "still needed.  If yes, enforce SICF logon-required and "
+            "restrict via S_ICF auth object (SAP Note 1442139) + "
+            "WebDispatcher ACL.  If no, deactivate.",
+            "For every HEAD verb-tamper bypass finding: apply SAP "
+            "Note 2159572 (method-aware auth on SICF nodes) and set "
+            "the HEAD handler to the same auth level as GET.",
+            "Add a WAF rule for repeated 404s from a single source "
+            "(10+ per minute) to detect future SICF enumeration.  "
+            "Example: F5 ASM BOT-SCANNERS signature family with "
+            "custom rate rule.",
+        ],
+        verification=[
+            "Re-run SAPMAP → Enumerate Webservices.  interesting_urls "
+            "count should drop by the number of deactivated services.",
+            "For each HIGH finding: curl the endpoint; expect "
+            "HTTP 403 (bound to localhost) or 401 (auth enforced).",
+            "For verb-tamper findings: curl -X HEAD; expect 401, not "
+            "200.",
+        ],
+        refs=[
+            _note(1442139),    # SICF logon required
+            _note(1451753),    # /sap/admin localhost binding
+            _note(2165583),    # Web Dispatcher admin hardening
+            _note(2159572),    # method-aware auth on SICF nodes
+            _attack("T1595.002"),
+            _attack("T1190"),
+        ],
+        requires_restart=False,
+        effort_minutes=120,    # SICF review + per-service decisions
+        severity_if_delayed="MEDIUM",
+    ),
 }
 
 

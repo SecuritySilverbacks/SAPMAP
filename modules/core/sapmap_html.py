@@ -1444,6 +1444,7 @@ body {
       <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
       <div class="ctx-item" data-action="check_wsrfc" title="NON-DESTRUCTIVE.  Pre-auth WebSocket-RFC endpoint probe (issue #305).  Sends one HTTP GET with the Upgrade: websocket headers to /sap/bc/rfc on every ICM HTTP/HTTPS port labelled on this node (TLS-autodetected per port).  HTTP 101 Switching Protocols + crypto-valid Sec-WebSocket-Accept per RFC 6455 = wsRFC available.  No credentials sent; ABAP authentication happens inside the WS stream (not at HTTP layer).  Capability floor: SAP_BASIS 754 SP0 + SAP_KERNEL 777 PL0 (ABAP Platform 1909, per SAP KBA 3333728).">&#128225; Check WebSocket RFC Endpoint</div>
+      <div class="ctx-item" data-action="enum_webservices" title="NON-DESTRUCTIVE.  Pre-auth SICF / ICM webservice URL enumeration (issue #322).  Walks every icm_http/icm_https/wd_http/wd_https/java_http/java_https port on this node, probes ~170 curated SAP paths (opt-in to full 1633-path wordlist), baseline-200 subtracts default-error handlers, verb-tampers HEAD on 401 responses, and emits CVE-tagged findings for interesting hits (/sap/admin, /sap/bc/soap/rfc, /EemAdminService/EemAdmin, /developmentserver/metadatauploader, etc.).  Pure HTTP GET/HEAD — no WebSocket upgrade, no credentials sent, allow_redirects=False.  Per-port loot JSON at loot/webservices/&lt;SID&gt;/urlscan_*_&lt;ts&gt;.json (0600).  Budget: ~30-60s focused / 3-5 min full on LAN.">&#128270; Enumerate Webservices (SICF)</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
       <div class="ctx-item" data-action="check_ms">&#128270; CVE-2020-6207 — Check MS Betrusted (10KBlaze)</div>
       <div class="ctx-item" data-action="check_cve_58240">&#128270; CVE-2026-58240 — Check MS ASCS_GW rogue reg.</div>
@@ -2953,6 +2954,67 @@ body {
     <div class="form-actions">
       <button class="btn btn-primary" onclick="startRouterScan()">&#128270; Start Scan</button>
       <button class="btn" onclick="closeModal('router-scan-modal')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- SICF URL Enumeration Modal (issue #322) -->
+<div class="modal-overlay" id="enum-ws-modal">
+  <div class="modal">
+    <h3>&#128270; Enumerate SICF Webservices</h3>
+    <div id="enum-ws-info" style="font-size:12px;color:#8b949e;margin-bottom:8px"></div>
+    <div id="enum-ws-ports" style="font-size:11px;color:#a5d6ff;margin-bottom:12px;max-height:80px;overflow-y:auto"></div>
+    <div class="form-row">
+      <label>Path list</label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:4px">
+        <input type="radio" name="enum-ws-list" id="enum-ws-list-focused" value="focused" checked style="width:auto">
+        Focused — ~170 curated SAP paths <span style="color:#3fb950;font-size:11px">(recommended)</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:4px">
+        <input type="radio" name="enum-ws-list" id="enum-ws-list-full" value="full" style="width:auto">
+        Full — 1633 paths (SAPology wordlist) <span style="color:#f85149;font-size:11px">WAF-risk</span>
+      </label>
+    </div>
+    <div style="display:flex;gap:12px">
+      <div class="form-row" style="flex:1">
+        <label>Threads (1–16)</label>
+        <input type="number" id="enum-ws-threads" value="8" min="1" max="16" style="width:60px">
+      </div>
+      <div class="form-row" style="flex:1">
+        <label>Timeout (s)</label>
+        <input type="number" id="enum-ws-timeout" value="2.0" min="0.5" max="30" step="0.5" style="width:60px">
+      </div>
+    </div>
+    <div class="form-row">
+      <label>Sleep between requests</label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="radio" name="enum-ws-sleep" id="enum-ws-sleep-0" value="0" style="width:auto">
+        0 ms <span style="color:#f85149;font-size:11px">(lab only — trips WAF rate rules)</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="radio" name="enum-ws-sleep" id="enum-ws-sleep-100" value="100" checked style="width:auto">
+        100 ms (default — engagement-safe)
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="radio" name="enum-ws-sleep" id="enum-ws-sleep-250" value="250" style="width:auto">
+        250 ms (stealth)
+      </label>
+    </div>
+    <div class="form-row">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="enum-ws-verify-tls" checked style="width:auto">
+        Verify TLS (certifi; fail-closed per PR #238)
+      </label>
+      <div id="enum-ws-tls-warn" style="display:none;background:#5c1b1b;color:#ffdddd;padding:4px 8px;margin-top:4px;border-radius:4px;font-size:11px">
+        &#9888;&#65039; TLS verification disabled — LAB ONLY.  Scanner may attach to a MITM proxy.
+      </div>
+    </div>
+    <div id="enum-ws-budget" style="font-size:11px;color:#a5d6ff;margin:8px 0;padding:6px 8px;background:#0d1117;border-radius:4px">
+      Budget estimate: computing...
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" onclick="startEnumWebservices()">&#128270; Start Enumeration</button>
+      <button class="btn" onclick="closeModal('enum-ws-modal')">Cancel</button>
     </div>
   </div>
 </div>
@@ -7698,6 +7760,7 @@ function showCtxMenu(e, sid) {
     'check_cve_31324':       isJavaStack,             // Java-only vulnerability
     'check_cve_42884':       isJavaStack,             // Java-only (EP PCM admin WS)
     'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
+    'enum_webservices':      hasIcmHttpOrHttps,       // #322 — SICF enum needs an ICM HTTP/HTTPS port
     'set_wsrfc_override':    true,                    // operator config — always offer
     'trust_wsrfc_cert':      true,                    // operator config — always offer (PR 5f)
     'enable_wsrfc':          true,                    // operator config — always offer (PR 5g)
@@ -8059,6 +8122,7 @@ function showCtxMenu(e, sid) {
     'check_cve_31324':       'Only applicable to Java / double-stack systems',
     'check_cve_42884':       'Only applicable to Java / double-stack systems (Enterprise Portal PCM admin WS)',
     'check_wsrfc':           'No ICM HTTP/HTTPS port labelled on this node — WebSocket RFC rides the ICM, so the probe has no candidate port.',
+    'enum_webservices':      'No ICM HTTP/HTTPS port labelled on this node — the SICF URL enumeration has no candidate port.  Run Standard Scan first.',
     'check_cve_58240':       'Only applicable to ABAP / double-stack systems (MS is an ABAP kernel component)',
     'exploit_cve_58240_register':   'Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — need a target where the opcode family is recognised',
     'exploit_cve_58240_unregister': 'Nothing to clean up — no rogue ASCS gateway has been registered from this session',
@@ -8343,6 +8407,7 @@ function showCtxMenu(e, sid) {
     // as an ICM-fronted hop, so stay visible there and let the enable
     // rule do the gating (presence of an icm_http/https port).
     'check_wsrfc':       isSaprouter,
+    'enum_webservices':  isSaprouter,                  // #322 — SAProuters carry no ICM
     'set_wsrfc_override': isSaprouter,
     'trust_wsrfc_cert':  isSaprouter,    // PR 5f — SAProuters carry no ICM
     'enable_wsrfc':      isSaprouter,    // PR 5g — SAProuters carry no ICM
@@ -11430,6 +11495,9 @@ async function ctxAction(action) {
       await api('POST', `node/${sid}/check_snc`); break;
     case 'check_wsrfc':
       await api('POST', `node/${sid}/check_wsrfc`); break;
+    case 'enum_webservices':
+      // Issue #322 — open modal so operator can tune the scan.
+      showEnumerateWebservicesModal(sid); break;
     case 'router_scan': showRouterScanModal(sid); break;
     case 'enum_clients':
       await api('POST', `node/${sid}/enum_clients`); break;
@@ -17657,6 +17725,124 @@ function showRouterScanModal(sid) {
 
   document.getElementById('router-scan-modal').classList.add('visible');
   document.getElementById('router-scan-targets').focus();
+}
+
+// ------- Issue #322: SICF URL enumeration modal -----------------------
+function showEnumerateWebservicesModal(sid) {
+  selectedNodeSid = sid;
+  const n = (mapState.nodes || {})[sid] || {};
+  document.getElementById('enum-ws-info').textContent =
+    sid + ' (' + ((n.hostname || n.ip) || '?') + ')';
+
+  // Enumerate the ICM HTTP/HTTPS ports on the node so the operator sees
+  // what will be probed.  Mirror of _ICM_LABELS in sap_sicf_enum.py.
+  const ICM_LABELS = new Set(['icm_http','icm_https','wd_http','wd_https',
+                               'java_http','java_https']);
+  const portLines = [];
+  for (const inst of (n.instances || [])) {
+    for (const [portStr, label] of Object.entries(inst.ports || {})) {
+      const lbl = (typeof label === 'object' && label) ? (label.service || '') : String(label || '');
+      if (ICM_LABELS.has(lbl)) {
+        portLines.push('  • ' + ((inst.hostname || inst.ip) || n.ip || '?') + ':' + portStr + '  (' + lbl + ')');
+      }
+    }
+  }
+  document.getElementById('enum-ws-ports').textContent =
+    portLines.length
+      ? ('Target ports:\n' + portLines.join('\n'))
+      : 'No ICM HTTP/HTTPS ports found — run Standard Scan first.';
+
+  _updateEnumWsBudget();
+  document.getElementById('enum-ws-modal').classList.add('visible');
+}
+
+// Wire change listeners that refresh the budget-ETA line live
+function _bindEnumWsBudget() {
+  const ids = ['enum-ws-list-focused', 'enum-ws-list-full',
+               'enum-ws-threads', 'enum-ws-timeout',
+               'enum-ws-sleep-0', 'enum-ws-sleep-100', 'enum-ws-sleep-250',
+               'enum-ws-verify-tls'];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el && !el._enumWsBound) {
+      el.addEventListener('change', _updateEnumWsBudget);
+      el._enumWsBound = true;
+    }
+  }
+  // TLS warning banner
+  const vtls = document.getElementById('enum-ws-verify-tls');
+  const warn = document.getElementById('enum-ws-tls-warn');
+  if (vtls && warn) {
+    vtls.addEventListener('change', () => {
+      warn.style.display = vtls.checked ? 'none' : '';
+    });
+  }
+}
+document.addEventListener('DOMContentLoaded', _bindEnumWsBudget);
+
+function _updateEnumWsBudget() {
+  const full = document.getElementById('enum-ws-list-full') &&
+               document.getElementById('enum-ws-list-full').checked;
+  const paths = full ? 1633 : 170;
+  const threads = parseInt(
+    (document.getElementById('enum-ws-threads') || {}).value || '8', 10);
+  const sleepEl = document.querySelector('input[name="enum-ws-sleep"]:checked');
+  const sleepMs = sleepEl ? parseInt(sleepEl.value, 10) : 100;
+  // Count ICM ports on the selected node
+  const n = (mapState.nodes || {})[selectedNodeSid] || {};
+  const ICM_LABELS = new Set(['icm_http','icm_https','wd_http','wd_https',
+                               'java_http','java_https']);
+  let nPorts = 0;
+  for (const inst of (n.instances || [])) {
+    for (const [, label] of Object.entries(inst.ports || {})) {
+      const lbl = (typeof label === 'object' && label) ? (label.service || '') : String(label || '');
+      if (ICM_LABELS.has(lbl)) nPorts++;
+    }
+  }
+  if (nPorts === 0) nPorts = 1;
+  // avg_resp = 0.15s empirical; + sleep per request / threads
+  const reqs = paths * nPorts;
+  const secs = (reqs * 0.15 + reqs * sleepMs / 1000) / Math.max(1, threads);
+  const mins = Math.floor(secs / 60);
+  const secsRem = Math.round(secs - mins * 60);
+  let budget = (mins > 0 ? (mins + ' min ') : '') + secsRem + ' s';
+  let banner = '';
+  if (secs > 120) {
+    banner = '  &#9888;&#65039; budget exceeds 2 min — consider Focused mode or 100 ms sleep';
+  }
+  const el = document.getElementById('enum-ws-budget');
+  if (el) {
+    el.innerHTML = 'Budget estimate: ~' + budget +
+                   '  (' + reqs + ' requests, ' + nPorts + ' port(s))' +
+                   banner;
+    el.style.color = secs > 120 ? '#f85149' : '#a5d6ff';
+  }
+}
+
+async function startEnumWebservices() {
+  const sid = selectedNodeSid;
+  const focused = document.getElementById('enum-ws-list-focused').checked;
+  const threads = Math.max(1, Math.min(16,
+    parseInt(document.getElementById('enum-ws-threads').value, 10) || 8));
+  const timeout = Math.max(0.5, Math.min(30.0,
+    parseFloat(document.getElementById('enum-ws-timeout').value) || 2.0));
+  const sleepEl = document.querySelector('input[name="enum-ws-sleep"]:checked');
+  const sleepMs = sleepEl ? parseInt(sleepEl.value, 10) : 100;
+  const verifyTls = document.getElementById('enum-ws-verify-tls').checked;
+  closeModal('enum-ws-modal');
+  const r = await api('POST', `node/${sid}/enum_webservices`, {
+    focused: focused,
+    threads: threads,
+    timeout: timeout,
+    sleep_ms: sleepMs,
+    verify_tls: verifyTls,
+  });
+  if (r && r.error) {
+    alert('SICF enumeration failed to start: ' + r.error);
+  } else if (r && r.status === 'started') {
+    showToast('SICF enumeration started for ' + sid, 'info');
+  }
+  startPolling();
 }
 
 async function startRouterScan() {
