@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import random
 import re
+import ssl
 import stat
 import sys
 import tempfile
@@ -867,6 +868,119 @@ def test_route_progress_has_watchdog_heartbeat():
     block = gui_src[start:end]
     # 5-second threshold encoded in the callback
     assert "5.0" in block or "5 " in block
+
+
+def test_open_socket_returns_tuple_not_monkey_patched_socket():
+    """Operator-reported crash on first live run with the saprouter fix:
+    every plain-HTTP baseline probe failed in <30ms with
+
+        AttributeError: 'socket' object has no attribute
+            '_sapmap_tunnel_held' and no __dict__ for setting new attributes
+
+    Python's socket.socket uses __slots__ (no __dict__), so the
+    previous implementation that tried to attach a tracking attribute
+    for semaphore release broke every non-TLS probe.  SSLSocket
+    tolerated it, so the bug only bit plain-HTTP ports.
+
+    Fix: _open_socket returns ``(socket, tunnel_held: bool)`` and
+    _close_socket takes the flag as a parameter.  No attribute
+    assignment on the raw socket.  Pin the return shape here so a
+    future refactor can't reintroduce the attribute-assignment bug.
+    """
+    import inspect
+    src = inspect.getsource(sap_sicf_enum._open_socket)
+    # Return shape pinned
+    assert "return s, tunnel_held" in src
+    # The attribute-assignment anti-pattern must be gone
+    assert "_sapmap_tunnel_held = " not in src
+    src_close = inspect.getsource(sap_sicf_enum._close_socket)
+    assert "tunnel_held: bool" in src_close or "tunnel_held" in src_close
+
+
+def test_http_do_classifies_tls_verify_failure(monkeypatch):
+    """When TLS verify fails (lab self-signed cert), _http_do must
+    populate error_bucket['tls_verify'] so the per-port diagnostic
+    can tell the operator to untick 'Verify TLS'."""
+    def boom(*a, **kw):
+        raise ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 443, "/x",
+                                 use_tls=True, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "tls_verify" in bucket
+
+
+def test_http_do_classifies_connection_refused(monkeypatch):
+    def boom(*a, **kw):
+        raise ConnectionRefusedError(61, "Connection refused")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 80, "/x",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "refused" in bucket
+
+
+def test_http_do_empty_response_classified(monkeypatch):
+    """Server accepts the TCP connection but returns zero bytes
+    (wrong-protocol port, e.g. plain-HTTP probe against
+    HTTPS-only listener).  Must land in error_bucket['empty_response']
+    so the diagnostic tells the operator what's actually wrong."""
+    class _FakeEmpty:
+        def sendall(self, _): pass
+        def recv(self, _): return b""
+        def close(self): pass
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_FakeEmpty(), False))
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 80, "/x",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "empty_response" in bucket
+
+
+def test_diagnose_baseline_failure_text():
+    """The operator-facing text returned for each error kind must be
+    actionable — it must name the specific operator action to take."""
+    # TLS verify — must mention the modal toggle
+    text = sap_sicf_enum._diagnose_baseline_failure({"tls_verify": "x"})
+    assert "Verify TLS" in text
+    assert "modal" in text.lower() or "untick" in text.lower()
+    # Refused
+    text = sap_sicf_enum._diagnose_baseline_failure({"refused": "x"})
+    assert "refused" in text.lower() or "firewall" in text.lower()
+    # Timeout
+    text = sap_sicf_enum._diagnose_baseline_failure({"timeout": "x"})
+    assert "timeout" in text.lower()
+    # Empty response — must hint at wrong-protocol port
+    text = sap_sicf_enum._diagnose_baseline_failure({"empty_response": "x"})
+    assert "wrong" in text.lower() or "protocol" in text.lower()
+
+
+def test_scan_one_port_renders_baseline_diagnostic(capsys, monkeypatch):
+    """When every baseline probe TLS-verify fails, the per-port log
+    must include the actionable 'Verify TLS' hint."""
+    def boom(*a, **kw):
+        raise ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    res = sap_sicf_enum._scan_one_port(
+        "h1", 443, "https", [("/sap/a", "")],
+        threads=1, timeout=1.0, sleep_ms=0,
+        verify_tls=True, saprouter="", cancel_check=None,
+        progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "baseline FAILED" in out
+    assert "Verify TLS" in out
+    assert "tls_verify" in res["baseline_error_kinds"]
 
 
 def test_route_saprouter_source_is_node_not_state():

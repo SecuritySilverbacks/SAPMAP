@@ -148,33 +148,39 @@ def _build_request_bytes(method: str, path: str, host: str) -> bytes:
 def _open_socket(host: str, port: int, *, use_tls: bool, verify_tls: bool,
                   timeout: float, saprouter: str):
     """Open a (possibly TLS-wrapped, possibly SAProuter-tunnelled)
-    socket.  Returns the connected socket, or raises on failure.
+    socket.  Returns ``(socket, tunnel_held)`` where ``tunnel_held``
+    tells the caller whether to release ``_SAPROUTER_TUNNEL_SEM`` when
+    closing the socket.  Raises on failure.
+
+    Returning a tuple rather than monkey-patching an attribute onto the
+    socket is deliberate: Python's ``socket.socket`` uses ``__slots__``
+    (no ``__dict__``), so attribute assignment on the raw socket raises
+    ``AttributeError: 'socket' object has no attribute '...' and no
+    __dict__ for setting new attributes``.  SSLSocket allows it, so a
+    naive implementation works for HTTPS and breaks for plain HTTP.
 
     SAProuter string is passed in as the raw operator-supplied target.
     It is parsed into (host, port) by ``sap_saprouter.parse_target()``
     inside this helper and NEVER logged in raw form — route-password
     substrings never hit stdout / stderr / diagnostic panes.
     """
+    tunnel_held = False
     if saprouter:
         from sap_saprouter import connect_through_saprouter
-        # The semaphore gates every tunnelled open; the ``with`` block
-        # extends through the TLS handshake so saturation on a slow
-        # TLS target doesn't release the slot early.
         _SAPROUTER_TUNNEL_SEM.acquire()
         try:
             s = connect_through_saprouter(
                 saprouter + f"/H/{host}/S/{port}",
                 timeout=timeout, talk_mode=1,
             )
+            tunnel_held = True
         except Exception:
             _SAPROUTER_TUNNEL_SEM.release()
             raise
-        released = False
     else:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(timeout)
         s.connect((host, port))
-        released = True   # non-tunnelled; no semaphore to release
 
     if use_tls:
         if verify_tls:
@@ -194,29 +200,26 @@ def _open_socket(host: str, port: int, *, use_tls: bool, verify_tls: bool,
                 s.close()
             except Exception:
                 pass
-            if not released:
+            if tunnel_held:
                 _SAPROUTER_TUNNEL_SEM.release()
             raise
 
-    # Attach a release flag so _http_do can release the semaphore when
-    # it closes the socket (only when we didn't release early).
-    s._sapmap_tunnel_held = (not released)  # type: ignore[attr-defined]
-    return s
+    return s, tunnel_held
 
 
-def _close_socket(s):
+def _close_socket(s, tunnel_held: bool):
     """Close a socket opened by _open_socket and release the SAProuter
-    tunnel semaphore if this socket was holding one."""
-    try:
-        if getattr(s, "_sapmap_tunnel_held", False):
-            s._sapmap_tunnel_held = False   # type: ignore[attr-defined]
-            _SAPROUTER_TUNNEL_SEM.release()
-    except Exception:
-        pass
+    tunnel semaphore if this socket was holding one.  ``tunnel_held``
+    is the second element of the tuple returned by _open_socket."""
     try:
         s.close()
     except Exception:
         pass
+    if tunnel_held:
+        try:
+            _SAPROUTER_TUNNEL_SEM.release()
+        except Exception:
+            pass
 
 
 def _parse_response(resp: bytes) -> dict:
@@ -260,19 +263,49 @@ def _parse_response(resp: bytes) -> dict:
 
 def _http_do(method: str, host: str, port: int, path: str, *,
              use_tls: bool, verify_tls: bool, timeout: float,
-             saprouter: str) -> Optional[dict]:
+             saprouter: str,
+             error_bucket: Optional[dict] = None) -> Optional[dict]:
     """Execute one HTTP request and return the parsed response dict,
-    or None on connection error.  Caller is expected to catch any
-    higher-level issues (invalid path, etc.).
+    or None on connection error.
+
+    If ``error_bucket`` is passed, it is mutated with one key per
+    error class the caller cares about (``tls_verify``, ``refused``,
+    ``timeout``, ``send_recv``, ``empty_response``, ``other``), each
+    pointing at a short human-readable last-error string.  Used by
+    ``_scan_one_port`` to turn "all 7 baseline probes failed" into a
+    specific, actionable diagnostic line (e.g. "TLS cert verify
+    failed — untick 'Verify TLS' in the modal").
 
     ``allow_redirects=False`` — the parsed response carries the
     ``Location`` header but we never follow it.
     """
     try:
-        s = _open_socket(host, port, use_tls=use_tls,
-                          verify_tls=verify_tls, timeout=timeout,
-                          saprouter=saprouter)
+        s, tunnel_held = _open_socket(
+            host, port, use_tls=use_tls, verify_tls=verify_tls,
+            timeout=timeout, saprouter=saprouter)
+    except ssl.SSLCertVerificationError as e:
+        if error_bucket is not None:
+            error_bucket["tls_verify"] = f"{type(e).__name__}: {e}"
+        logger.debug("SICF enum: TLS verify failed %s:%d — %s",
+                      host, port, e)
+        return None
+    except ssl.SSLError as e:
+        if error_bucket is not None:
+            error_bucket["tls"] = f"{type(e).__name__}: {e}"
+        logger.debug("SICF enum: TLS error %s:%d — %s",
+                      host, port, e)
+        return None
+    except ConnectionRefusedError as e:
+        if error_bucket is not None:
+            error_bucket["refused"] = f"{type(e).__name__}: {e}"
+        return None
+    except socket.timeout as e:
+        if error_bucket is not None:
+            error_bucket["timeout"] = f"{type(e).__name__}: {e}"
+        return None
     except Exception as e:
+        if error_bucket is not None:
+            error_bucket["other"] = f"{type(e).__name__}: {e}"
         logger.debug("SICF enum: socket open failed %s:%d — %s",
                       host, port, e)
         return None
@@ -294,14 +327,18 @@ def _http_do(method: str, host: str, port: int, path: str, *,
                 break
             buf += chunk
     except OSError as e:
-        _close_socket(s)
+        if error_bucket is not None:
+            error_bucket["send_recv"] = f"{type(e).__name__}: {e}"
+        _close_socket(s, tunnel_held)
         logger.debug("SICF enum: send/recv failed %s:%d%s — %s",
                       host, port, path, e)
         return None
     finally:
-        _close_socket(s)
+        _close_socket(s, tunnel_held)
 
     if not buf:
+        if error_bucket is not None:
+            error_bucket["empty_response"] = "empty response"
         return None
 
     return _parse_response(buf)
@@ -313,7 +350,8 @@ def _http_do(method: str, host: str, port: int, path: str, *,
 
 def _learn_baseline(host: str, port: int, *, use_tls: bool,
                      verify_tls: bool, timeout: float, saprouter: str,
-                     rng: random.Random) -> set:
+                     rng: random.Random,
+                     error_bucket: Optional[dict] = None) -> set:
     """Issue ``_BASELINE_PROBE_COUNT`` random-GUID probes and return the
     baseline signature set.  Each entry is a
     ``(status, size_bucket, body_prefix_hash)`` tuple; the enumerator
@@ -321,6 +359,11 @@ def _learn_baseline(host: str, port: int, *, use_tls: bool,
 
     Catches both static 404-canned-page handlers AND 200-with-error-page
     handlers (the real false-positive mode on custom Z SICF nodes).
+
+    ``error_bucket`` (optional, mutated): collects error-kind → last-error
+    strings across all 7 probes.  Caller renders a human-readable line
+    like "TLS cert verify failed on 3/7 probes — untick 'Verify TLS'
+    in the modal for lab self-signed certs".
     """
     sigs = set()
     for _ in range(_BASELINE_PROBE_COUNT):
@@ -328,12 +371,43 @@ def _learn_baseline(host: str, port: int, *, use_tls: bool,
         probe_path = f"/sap/its/~_not_existing_test_url_{guid}"
         r = _http_do("GET", host, port, probe_path,
                       use_tls=use_tls, verify_tls=verify_tls,
-                      timeout=timeout, saprouter=saprouter)
+                      timeout=timeout, saprouter=saprouter,
+                      error_bucket=error_bucket)
         if r is None:
             continue
         bucket = r["content_length"] // _BASELINE_SIZE_BUCKET
         sigs.add((r["status_code"], bucket, r["body_prefix_hash"]))
     return sigs
+
+
+def _diagnose_baseline_failure(error_bucket: dict) -> str:
+    """Turn a baseline error_bucket into one actionable sentence.
+    Ordered by most-likely-operator-actionable first."""
+    if "tls_verify" in error_bucket:
+        return ("TLS cert verify failed — the lab box is probably "
+                "using a self-signed cert.  Untick 'Verify TLS' in "
+                "the modal (LAB ONLY) and re-run.")
+    if "tls" in error_bucket:
+        return (f"TLS handshake failed: {error_bucket['tls']}.  "
+                f"Try a plain-HTTP port, or untick 'Verify TLS' if the "
+                f"cert is self-signed.")
+    if "refused" in error_bucket:
+        return (f"Connection refused: {error_bucket['refused']}.  "
+                f"Port may be bound to localhost or blocked by a "
+                f"firewall.")
+    if "timeout" in error_bucket:
+        return (f"Connection timed out: {error_bucket['timeout']}.  "
+                f"Raise the timeout in the modal or check network "
+                f"path to the host.")
+    if "empty_response" in error_bucket:
+        return ("Server accepted the connection but returned no "
+                "bytes — possibly a wrong-protocol port (e.g. plain "
+                "HTTP probe against an HTTPS-only listener).")
+    if "send_recv" in error_bucket:
+        return f"Send/recv failed: {error_bucket['send_recv']}"
+    if "other" in error_bucket:
+        return f"Socket open failed: {error_bucket['other']}"
+    return "all probes failed with no captured error (unexpected)"
 
 
 def _matches_baseline(r: dict, sigs: set) -> bool:
@@ -478,15 +552,20 @@ def _scan_one_port(host: str, port: int, scheme: str, paths: list, *,
           f"({_BASELINE_PROBE_COUNT} random-GUID probes, "
           f"timeout={timeout}s each) ...")
     _t0 = time.time()
+    _err_bucket: dict = {}
     sigs = _learn_baseline(host, port, use_tls=use_tls,
                             verify_tls=verify_tls, timeout=timeout,
-                            saprouter=saprouter, rng=rng)
+                            saprouter=saprouter, rng=rng,
+                            error_bucket=_err_bucket)
     _t_base = time.time() - _t0
     if not sigs:
         result["errors"].append("baseline_probe_all_failed")
+        result["baseline_error_kinds"] = sorted(_err_bucket.keys())
+        diag = _diagnose_baseline_failure(_err_bucket)
         print(f"[-] SICF {_port_tag}: baseline FAILED after "
               f"{_t_base:.1f}s — all {_BASELINE_PROBE_COUNT} probes "
               f"errored; skipping port")
+        print(f"[-] SICF {_port_tag}: {diag}")
         return result
     result["baseline_signatures"] = sorted(sigs)
     print(f"[*] SICF {_port_tag}: baseline learned in "
