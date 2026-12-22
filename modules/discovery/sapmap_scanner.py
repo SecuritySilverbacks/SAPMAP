@@ -3933,6 +3933,19 @@ def check_cve_2022_22536(node: SAPNode, timeout: float = 12.0,
             continue
         for port, svc in (inst.ports or {}).items():
             svc_low = (svc or "").lower()
+            # Reject non-HTTP protocols that happen to ride under an
+            # icm_ prefix: ICMAD is an HTTP smuggle attack, there's
+            # nothing to smuggle against SMTP/FTP/P4.  The operator-
+            # reported case (issue #321 follow-up) was a 12s hang when
+            # ICMAD probed port 25000 after the SAP ICM SMTP
+            # fingerprint correctly labelled it ``icm_smtp`` — the
+            # substring "icm" matched the glob below and the HTTP
+            # request got dropped into an SMTP command parser.
+            if any(tag in svc_low for tag in ("smtp", "mail", "ftp",
+                                                "p4", "iiop", "diag",
+                                                "gateway", "ms_",
+                                                "sapms")):
+                continue
             if any(tag in svc_low for tag in ("icm", "http", "wd",
                                                 "webdisp")):
                 use_https = (svc_low.find("https") != -1
