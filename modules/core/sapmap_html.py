@@ -7905,10 +7905,21 @@ function showCtxMenu(e, sid) {
                             || hasCve31324
                             || hasCreatedUsers),
     'propagate_ticket':   (n.forged_tickets || []).length > 0 && hasCreatedUsers,
-    'discover_strustsso2': isAbapStack && hasCreatedUsers,
+    // Accept either a SAPMAP-created user (hasCreatedUsers) OR any
+    // verified RFC credential (hasVerifiedCred).  Before issue #345:
+    // a verified cred supplied via Provide Credentials — even a
+    // SAP_ALL one — left these items greyed out because they only
+    // checked `n.created_users` (populated by GW exploit / 10KBLAZE
+    // / RECON), not `n.credentials`.  The reason text at line 8184
+    // already says "needs a real RFC credential on this node", which
+    // a verified provided cred satisfies — the gate just didn't
+    // match the explanation.
+    'discover_strustsso2': isAbapStack
+                            && (hasCreatedUsers || hasVerifiedCred),
     'forge_and_fanout':   isAbapStack && (hasGwVuln
                             || hasCve31324
-                            || hasCreatedUsers),
+                            || hasCreatedUsers
+                            || hasVerifiedCred),
     // Harvest BTP credentials — ABAP-only, needs a working RFC
     // logon.  The backend handler reads three ABAP-specific state
     // sources to find BTP-pointing credentials:
