@@ -4560,8 +4560,17 @@ READ_ONLY_SAFE = frozenset({
     "/api/lock_whitelist",                  # edits lock-whitelist session + dotfile (DELETE + POST)
     "/api/node/<sid>",                      # removes node from in-memory map (DELETE)
     "/api/node/<sid>/check_cve_2020_6287",  # passive RECON probe — no admin user created
+    # Issue #310 PR B — passive variants of the three previously-invasive
+    # checks.  check_cve_2022_22536_passive reads SAP Note 3123396's
+    # fix-boundary table only (no smuggle; no cross-user poisoning).
+    # check_cve_2025_31324_passive sends one unauth GET to the servlet
+    # (no body; never reaches the deserialiser).  check_gw_passive
+    # stops at P2 / F_SAP_INIT (no whoami; no process spawn).
+    "/api/node/<sid>/check_cve_2022_22536_passive",  # ICMAD patch-table verdict (no smuggle)
+    "/api/node/<sid>/check_cve_2025_31324_passive",  # metadatauploader unauth GET (no ZIP)
     "/api/node/<sid>/check_cve_2025_42884", # non-destructive probe (benign SOAP + JNDI oracle)
     "/api/node/<sid>/check_cve_2026_58240", # read-only ASCS_GW opcode-family probe
+    "/api/node/<sid>/check_gw_passive",     # P1+P2 only — no whoami, no process spawn
     "/api/node/<sid>/check_ms",             # passive MS betrusted CVE-2020-6207 fingerprint
     "/api/node/<sid>/check_ms_info_disclosure",  # read-only MS text/dump probe
     "/api/node/<sid>/check_router_info",    # SAProuter NIINFO/ROUTER_ADM info-leak probe
@@ -10047,6 +10056,31 @@ def create_app(api: SAPMAPApi) -> Bottle:
         _bg(f"{sid}:check_gw", "Check Gateway", _run)
         return json.dumps({"status": "started"})
 
+    @app.route("/api/node/<sid>/check_gw_passive", method="POST")
+    def node_check_gw_passive(sid):
+        """Non-invasive gateway ACL probe (issue #310 PR B).
+
+        P1 + P2 (F_SAP_INIT STARTED_PRG=sapxpg) only.  No P3, no whoami,
+        no process spawn on the target.  A permissive F_SAP_INIT reply
+        (canonical conv_id past the parse_response gate) is the
+        vulnerability signal.  Classified in ``READ_ONLY_SAFE``.
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        def _run():
+            print(f"[*] {sid}: Checking gateway (PASSIVE) — P1+P2 only, "
+                  f"no command exec...")
+            try:
+                sapmap_exploit.check_gw_vulnerable_passive(node)
+            except Exception as e:
+                print(f"[-] {sid}: passive GW probe failed: {e}")
+
+        _bg(f"{sid}:check_gw_passive", "Check Gateway (passive)", _run)
+        return json.dumps({"status": "started"})
+
     @app.route("/api/node/<sid>/check_ms", method="POST")
     def node_check_ms(sid):
         """Check MS internal port for CVE-2020-6207 (betrusted vulnerability)."""
@@ -10804,6 +10838,49 @@ def create_app(api: SAPMAPApi) -> Bottle:
         _bg(f"{sid}:check_cve_22536", "Check CVE-2022-22536 (ICMAD)", _run)
         return json.dumps({"status": "started"})
 
+    @app.route("/api/node/<sid>/check_cve_2022_22536_passive", method="POST")
+    def node_check_cve_2022_22536_passive(sid):
+        """Non-invasive ICMAD check — patch-table only, no smuggle (issue #310 PR B).
+
+        Reads SAP Note 3123396's fix-level matrix against the node's
+        kernel release + patch level (collected passively from
+        ``/sap/public/info`` during discovery).  No bytes on the wire
+        from this handler.  Does not reach ``probe_icmad`` and cannot
+        poison other ICM users.  Classified in ``READ_ONLY_SAFE``.
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        sys_type = (node.system_type or "").upper()
+        in_scope = (any(tag in sys_type for tag in ("ABAP", "JAVA"))
+                    or node.is_web_dispatcher)
+        if not in_scope:
+            return json.dumps({
+                "error": ("Not an ABAP / Java / Web-Dispatcher node — "
+                          "ICMAD only applies to ICM-fronted systems")
+            })
+
+        def _run():
+            print(f"[*] {sid}: Checking CVE-2022-22536 (ICMAD) "
+                  f"PASSIVE — patch-table only, no smuggle...")
+            try:
+                found = sapmap_scanner.check_cve_2022_22536_passive(node)
+            except Exception as e:
+                print(f"[-] {sid}: ICMAD passive probe failed: {e}")
+                return
+            if found:
+                print(f"[!] {sid}: ICMAD passive verdict — "
+                      f"{node.cve_2022_22536_evidence[:160]}")
+            else:
+                print(f"[*] {sid}: ICMAD passive verdict — "
+                      f"{node.cve_2022_22536_evidence or 'no finding'}")
+
+        _bg(f"{sid}:check_cve_22536_passive",
+            "Check CVE-2022-22536 ICMAD (passive)", _run)
+        return json.dumps({"status": "started"})
+
     @app.route("/api/node/<sid>/icmad_acl_bypass", method="POST")
     def node_icmad_acl_bypass(sid):
         """Run the D.2 ACL-bypass sweep against the curated path catalogue.
@@ -11118,6 +11195,49 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 print(f"[*] {sid}: no Java HTTP port responded")
 
         _bg(f"{sid}:check_cve_31324", "Check CVE-2025-31324", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/check_cve_2025_31324_passive", method="POST")
+    def node_check_cve_2025_31324_passive(sid):
+        """Non-invasive passive probe for CVE-2025-31324 (issue #310 PR B).
+
+        Single unauthenticated GET to
+        ``/developmentserver/metadatauploader`` — no body, no query
+        string.  Never reaches the ZIP parser or deserialiser, writes
+        no temp file on the target.  Classified in ``READ_ONLY_SAFE``.
+
+        Java / double-stack only (same scope gate as the invasive
+        sibling).
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+        sys_type = (node.system_type or "").upper()
+        if "JAVA" not in sys_type:
+            return json.dumps({"error": "Not a Java / double-stack system — "
+                                         "CVE-2025-31324 does not apply"})
+
+        def _run():
+            print(f"[*] {sid}: Checking CVE-2025-31324 PASSIVE "
+                  f"(unauth GET on metadatauploader)...")
+            try:
+                found = sapmap_scanner.check_cve_2025_31324_passive(node)
+            except Exception as e:
+                print(f"[-] {sid}: passive CVE-2025-31324 probe failed: {e}")
+                return
+            if found:
+                print(f"[+] {sid}: AUTH FILTER ABSENT — port "
+                      f"{node.cve_2025_31324_port} · "
+                      f"{node.cve_2025_31324_evidence}")
+            elif node.cve_2025_31324_evidence:
+                print(f"[*] {sid}: patched / blocked ("
+                      f"{node.cve_2025_31324_evidence})")
+            else:
+                print(f"[*] {sid}: no Java HTTP port responded")
+
+        _bg(f"{sid}:check_cve_31324_passive",
+            "Check CVE-2025-31324 (passive)", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/check_cve_2025_42884", method="POST")

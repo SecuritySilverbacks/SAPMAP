@@ -3462,6 +3462,140 @@ def check_cve_2025_31324(node: SAPNode, timeout: float = 10.0) -> bool:
     return False
 
 
+def check_cve_2025_31324_passive(node: SAPNode, timeout: float = 10.0) -> bool:
+    """Non-invasive passive variant of :func:`check_cve_2025_31324`.
+
+    Issue #310 PR B.  Same orchestration as the invasive scanner (Java
+    stack gating + per-instance port enumeration + 50000/50001/50100
+    base-offset candidates + per-port reachability pre-check) but calls
+    the GET-only probe ``sap_cve_2025_31324.check_cve_2025_31324_passive``
+    which never reaches the ZIP parser / deserialiser.
+
+    Updates node fields identically to the invasive sibling but emits
+    the finding as HIGH rather than CRITICAL — passive detection
+    confirms the auth filter is absent (SAP Note 3594142 not applied)
+    but does not prove end-to-end exploitability (the operator can run
+    the invasive check to confirm).
+    """
+    try:
+        from sap_cve_2025_31324 import check_cve_2025_31324_passive as _probe
+    except ImportError:
+        logger.warning("sap_cve_2025_31324 not available — skipping passive")
+        return False
+
+    sys_type = (node.system_type or "").upper()
+    if not sys_type:
+        logger.debug(f"{node.sid}: system_type unknown, skipping CVE-2025-31324 passive")
+        return False
+    if "JAVA" not in sys_type:
+        logger.debug(f"{node.sid}: not a Java stack ({sys_type}) — "
+                     "skipping CVE-2025-31324 passive")
+        return False
+
+    node_host_fallback = node.ip or node.hostname
+    if not node_host_fallback and not (node.instances or []):
+        return False
+
+    node.cve_2025_31324_checked = True
+
+    # Candidate enumeration identical to the invasive sibling — reuse the
+    # same per-instance pattern (50000 + nr*100 base, +1 for HTTPS).
+    from sapmap_exploit import _inst_host
+    candidates = []
+    seen = set()
+    for inst in node.instances:
+        try:
+            nr = int(inst.instance_nr)
+        except (ValueError, TypeError):
+            continue
+        inst_host = _inst_host(inst, node)
+        if not inst_host:
+            continue
+        base = 50000 + nr * 100
+        for p, use_https in [(base, False), (base + 1, True)]:
+            key = (inst_host, p, use_https)
+            if p in (inst.ports or {}) or key not in seen:
+                seen.add(key)
+                candidates.append(key)
+    if not candidates and node_host_fallback:
+        for nr in (0, 1, 2, 3):
+            base = 50000 + nr * 100
+            candidates.append((node_host_fallback, base, False))
+            candidates.append((node_host_fallback, base + 1, True))
+
+    for host, port, use_https in candidates:
+        try:
+            import sapmap_stop
+            if sapmap_stop.is_stop_requested():
+                return False
+        except ImportError:
+            pass
+        if not _scan_port(host, port, timeout=2.0):
+            continue
+        logger.info(f"{node.sid}: passive GET probe {host}:{port} "
+                    f"{'(HTTPS)' if use_https else ''} for CVE-2025-31324")
+        r = _probe(host, port, use_https=use_https, timeout=timeout)
+        if not r.get("reachable"):
+            continue
+        if r.get("vulnerable"):
+            # Issue #310 PR B adversarial-review finding #6:  the
+            # passive variant deliberately does NOT set
+            # node.cve_2025_31324_vulnerable — that flag is read by
+            # sapmap_autopwn's exploit launcher (phase2_exploit) and a
+            # passive false-positive would arm invasive exploitation on
+            # the next unrestricted run.  The invasive sibling sets the
+            # flag on confirmed end-to-end deserialisation; the passive
+            # path only has HTTP-layer evidence.  Record the port /
+            # scheme / evidence (operators see the finding in the GUI)
+            # but leave the "arm autopwn" gate to the invasive check.
+            node.cve_2025_31324_port = port
+            node.cve_2025_31324_https = use_https
+            node.cve_2025_31324_evidence = r.get("evidence", "")
+            logger.info(f"{node.sid}: CVE-2025-31324 passive finding on "
+                        f"port {port} (invasive check required to arm "
+                        f"autopwn)")
+            emit_finding(
+                "HIGH", node.sid,
+                f"CVE-2025-31324 unauth metadatauploader reachable on "
+                f"port {port} (passive GET — SAP Note 3594142 missing)",
+                cve="CVE-2025-31324",
+                attack_capability="exploit.cve_2025_31324",
+            )
+            if not any(f.name.startswith("CVE-2025-31324") for f in node.findings):
+                node.findings.append(Finding(
+                    name="CVE-2025-31324 — metadatauploader auth filter missing",
+                    severity=Severity.HIGH,
+                    attack_techniques=_attack_for("exploit.cve_2025_31324"),
+                    description=(
+                        "An unauthenticated GET to "
+                        "/developmentserver/metadatauploader returned HTTP "
+                        "200 with a Visual Composer response signature — "
+                        "SAP Security Note 3594142's auth filter appears "
+                        "absent.  The servlet is directly reachable by "
+                        "any network peer.  SAPMAP did not send a payload "
+                        "to confirm end-to-end exploitation (passive "
+                        "variant, issue #310 PR B); run the invasive "
+                        "check (authorized sandbox only) to confirm the "
+                        "deserialisation sink is reachable and to arm "
+                        "autopwn exploitation."
+                    ),
+                    remediation=(
+                        "Apply SAP Security Note 3594142 (April 2025). "
+                        "Disable Visual Composer if not in use. "
+                        "Restrict network access to the Java HTTP port."
+                    ),
+                    detail=f"Port {port} · {r.get('evidence', '')}",
+                ))
+            return True
+        else:
+            # Reachable-but-patched: record evidence for the GUI.
+            node.cve_2025_31324_port = port
+            node.cve_2025_31324_https = use_https
+            node.cve_2025_31324_evidence = r.get("evidence", "")
+
+    return False
+
+
 # ---------------------------------------------------------------------------
 # CVE-2025-42884 — EP PCM admin WS unauth JNDI injection → deserialization RCE
 # ---------------------------------------------------------------------------
@@ -4262,6 +4396,112 @@ def check_cve_2022_22536(node: SAPNode, timeout: float = 12.0,
     return found_any
 
 
+def check_cve_2022_22536_passive(node: SAPNode) -> bool:
+    """Non-invasive passive variant of :func:`check_cve_2022_22536`.
+
+    Issue #310 PR B.  Reads SAP Note 3123396's patch-level fix table
+    only (via :func:`sap_cve_2022_22536.assess_icmad_passive`) — no
+    smuggle probe, no cross-user poisoning, zero bytes on the wire
+    from this helper (the kernel release + patch level were collected
+    passively via ``/sap/public/info`` during normal discovery).
+
+    Returns True iff the passive verdict produced a finding
+    (``vulnerable`` or ``unknown`` severity).  Updates node fields:
+
+      ``cve_2022_22536_checked``    — True after any assessment attempt
+      ``cve_2022_22536_evidence``   — human-readable summary
+
+    Unlike the invasive sibling, this function does NOT set
+    ``cve_2022_22536_vulnerable`` (that flag means a live smuggle fired
+    on the wire, which only the invasive variant can observe).  A
+    patch-table-only verdict is a hygiene finding, not a confirmed
+    smuggle — the operator opts into the invasive check to upgrade it.
+    """
+    try:
+        from sap_cve_2022_22536 import assess_icmad_passive
+    except ImportError:
+        logger.warning("sap_cve_2022_22536 not available — skipping passive")
+        return False
+
+    # Scope gate matches the invasive sibling: ABAP, Java, dual-stack,
+    # or standalone Web Dispatcher.  Non-ICM nodes have nothing to say
+    # about ICMAD.
+    sys_type = (node.system_type or "").upper()
+    in_scope = (any(tag in sys_type for tag in ("ABAP", "JAVA"))
+                or getattr(node, "is_web_dispatcher", False))
+    if not in_scope:
+        logger.debug(f"{node.sid}: not an ICM-fronted node ({sys_type}) "
+                     f"— skipping ICMAD passive")
+        return False
+
+    kr = (node.kernel or "").strip()
+    kp = (getattr(node, "kernel_patch", "") or "").strip()
+    is_wd = bool(getattr(node, "is_web_dispatcher", False))
+
+    node.cve_2022_22536_checked = True
+
+    v = assess_icmad_passive(
+        node.ip or "",
+        0,
+        kernel_release=kr,
+        kernel_patch=kp,
+        is_web_dispatcher=is_wd,
+        verbose=False,
+    )
+    severity = v.get("severity", "")
+    summary = v.get("summary", "")
+    patch = v.get("patch_status") or {}
+    # Issue #310 PR B adversarial-review finding #5:  Do NOT overwrite
+    # a prior invasive wire-evidence (raw_head bytes decoded from the
+    # smuggle probe) with the softer patch-table summary string.  The
+    # invasive sibling sets cve_2022_22536_vulnerable=True AND records
+    # the raw_head[:256] as evidence — that's forensic signal the
+    # passive run should not clobber on a subsequent re-scan.
+    if not getattr(node, "cve_2022_22536_vulnerable", False):
+        node.cve_2022_22536_evidence = summary
+
+    if patch.get("status") == "fixed":
+        logger.info(f"{node.sid}: ICMAD passive verdict: patched "
+                    f"(kernel {patch.get('release')} PL {patch.get('pl')} "
+                    f"≥ {patch.get('fixed_at')})")
+        return False
+
+    if not severity:
+        return False
+
+    sev_label = "HIGH" if severity == "high" else "INFO"
+    emit_finding(
+        sev_label, node.sid,
+        f"CVE-2022-22536 (ICMAD) — {summary}",
+        cve="CVE-2022-22536",
+        attack_capability="exploit.cve_2022_22536",
+    )
+    if not any(f.name.startswith("CVE-2022-22536") for f in node.findings):
+        fs = Severity.HIGH if severity == "high" else Severity.INFO
+        node.findings.append(Finding(
+            name=("CVE-2022-22536 (ICMAD) — passive patch-level verdict"
+                  if patch.get("status") == "vulnerable" else
+                  "CVE-2022-22536 (ICMAD) — passive coverage unknown"),
+            severity=fs,
+            attack_techniques=_attack_for("exploit.cve_2022_22536"),
+            description=(
+                "Passive detection (SAP Note 3123396 fix-boundary table): "
+                f"{summary}.  No smuggle probe was sent — this is a "
+                "hygiene verdict based on the kernel release + patch "
+                "level collected from /sap/public/info during normal "
+                "discovery.  Run the invasive smuggle probe "
+                "(operator-authorized; may affect other ICM users) to "
+                "confirm end-to-end exploitability."
+            ),
+            remediation=(
+                "Apply SAP Security Note 3123396 kernel patches "
+                "(the only reliable mitigation)."
+            ),
+            detail=summary,
+        ))
+    return True
+
+
 # ---------------------------------------------------------------------------
 # System info enrichment (unauthenticated)
 # ---------------------------------------------------------------------------
@@ -4458,6 +4698,7 @@ def enrich_system_info(host: str, gw_port: int, timeout: float = 10,
         "os_type": "",
         "db_type": "",
         "kernel": "",
+        "kernel_patch": "",   # issue #310 PR B — fills from /sap/public/info
         "sap_release": "",
         "ip": host,
     }
@@ -4962,7 +5203,7 @@ def enrich_system_info(host: str, gw_port: int, timeout: float = 10,
                           f"({scheme}://{host}:{port}): {status}")
                 continue
             for k in ("sid", "hostname", "os_type", "db_type",
-                       "kernel", "sap_release", "ip"):
+                       "kernel", "kernel_patch", "sap_release", "ip"):
                 if pi.get(k) and not info.get(k):
                     info[k] = pi[k]
             if pi.get("db_host") and not info.get("db_host"):
@@ -5425,6 +5666,21 @@ def query_public_info(host: str, http_port: int,
         "os_type": _field("RFCOPSYS"),
         "db_type": _field("RFCDBSYS"),
         "kernel": _field("RFCKERNRL"),
+        # Issue #310 PR B — best-effort RFCKERNPL extraction so the
+        # passive ICMAD (CVE-2022-22536) verdict has a kernel patch
+        # level to compare against SAP Note 3123396's fix-boundary
+        # table.  WARNING: RFCKERNPL is NOT in the canonical 20-field
+        # RFCSI record (see tools/rfc_sysinfo.py:RFCSI_FIELDS) — it is
+        # a non-standard extension that some ICM configurations / newer
+        # kernels do ship in the /sap/public/info SOAP envelope, but
+        # most systems will NOT include it.  On those systems the
+        # passive ICMAD check correctly falls back to severity=info
+        # "patch coverage unknown — run live probe to confirm".  A
+        # future PR will add a Server-header patchlevel fallback for
+        # the common case; until then operators on ABAP-only nodes
+        # should expect the passive verdict to be "unknown" until
+        # they opt into the invasive smuggle probe.
+        "kernel_patch": _field("RFCKERNPL"),
         "sap_release": _field("RFCSAPRL"),
         "ip": _field("RFCIPV6ADDR") or _field("RFCIPADDR"),
         "db_host": _field("RFCDBHOST"),
@@ -7766,6 +8022,7 @@ def _build_nodes_from_fast_scan(scan_result: dict, timeout: float = 10,
             os_type=sys_info.get("os_type", ""),
             db_type=db_type or sys_info.get("db_type", ""),
             kernel=sys_info.get("kernel", ""),
+            kernel_patch=sys_info.get("kernel_patch", ""),
             sap_release=sys_info.get("sap_release", ""),
             clients=clients,
             sysinfo_source=sys_info.get("sysinfo_source", ""),
