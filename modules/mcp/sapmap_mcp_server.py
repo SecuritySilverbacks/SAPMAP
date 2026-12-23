@@ -1084,6 +1084,7 @@ def autopwn(max_waves: int = 5, scan_gw: bool = True,
             scan_recon: bool = True,
             include_lpe: bool = False,
             include_btp: bool = True,
+            include_dbcon_pivot: bool = False,
             confirm: bool = False) -> str:
     """Launch the full AutoPwn convergence loop: scan → exploit → enrich →
     propagate across all systems until no new ground is taken.
@@ -1097,6 +1098,13 @@ def autopwn(max_waves: int = 5, scan_gw: bool = True,
         scan_recon: Check CVE-2020-6287 RECON
         include_lpe: Run OS privilege escalation phase
         include_btp: Run BTP cloud lateral movement phase
+        include_dbcon_pivot: OPT-IN — run the phase 4b DBCON pivot
+            (creates SAPMAP00 on hdbcli-reachable HANA tenants
+            discovered via SecStore, dumps USR02/USR04/UST04/USRBF2
+            password hashes).  Default False after issue #310 PR D:
+            the pivot hits DATABASES on hosts external to the
+            originally-authorised SAP SID so operator consent is
+            now explicit.
         confirm: Must be true to execute
     """
     if (ro := _read_only_guard()):
@@ -1115,6 +1123,12 @@ def autopwn(max_waves: int = 5, scan_gw: bool = True,
         "scan_recon": scan_recon,
         "include_lpe": include_lpe,
         "include_btp": include_btp,
+        # Issue #310 PR D — DBCON pivot is opt-in.  The GUI route
+        # falls back to False when this key is missing; passing the
+        # value explicitly here gives MCP callers parity with the
+        # dataclass + the GUI (which exposes it via the lightning-
+        # bolt AutoPwn menu).
+        "include_dbcon_pivot": include_dbcon_pivot,
     })
     _wait_for_tasks(timeout=3600)
     return json.dumps(resp)

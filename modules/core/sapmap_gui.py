@@ -22143,6 +22143,11 @@ def create_app(api: SAPMAPApi) -> Bottle:
           scan_recon:       bool  (default true)
           include_icmad_detection:       bool (default true)
           include_router_info_detection: bool (default true)
+          include_dbcon_pivot:  bool (default FALSE — issue #310 PR D;
+                                opt-in because pivot creates SAPMAP00 +
+                                dumps USR02/USR04/UST04/USRBF2 on
+                                hdbcli-reachable HANA tenants that may
+                                belong to a different engagement)
         """
         response.content_type = "application/json"
         nodes = list(api.state.nodes.values())
@@ -22164,6 +22169,12 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 data.get("include_icmad_detection", True)),
             include_router_info_detection=bool(
                 data.get("include_router_info_detection", True)),
+            # Issue #310 PR D — DBCON pivot is opt-in.  Default False
+            # mirrors the dataclass default; a frontend / MCP caller
+            # that wants the pivot must pass include_dbcon_pivot=true
+            # explicitly.
+            include_dbcon_pivot=bool(
+                data.get("include_dbcon_pivot", False)),
             include_password_spray=bool(
                 data.get("include_password_spray", False)),
             pwspray_cap_per_user=max(1, min(2, int(

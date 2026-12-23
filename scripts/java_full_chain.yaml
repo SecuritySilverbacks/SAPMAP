@@ -38,7 +38,14 @@ steps:
   # Macro: expands at load time into five sub-steps —
   #   check_cve_31324 -> java_secstore -> extract_java_hashes ->
   #   read_java_destinations -> impact_assess_java
-  # All read-only / passive probes; no user creation or RCE happens here.
+  # ⚠️ NOT read-only (issue #310 PR D docstring correction).  Step 1
+  # is the INVASIVE CVE-2025-31324 scanner (uploads a 1-byte ZIP to
+  # prime the vuln flag, same as check_all_cve_31324 above).  Steps 2-5
+  # each DROP a JSP webshell via the CVE-2025-31324 deploy chain
+  # (sap_java_secstore_runner.py) to extract the requested data.
+  # Under --read-only all five routes return 403 — if you want a
+  # detection-only sweep, use ``java_pipeline_detect`` (all passive,
+  # every sub-step in READ_ONLY_SAFE).
   - action: java_pipeline
     target: SJJ
 
