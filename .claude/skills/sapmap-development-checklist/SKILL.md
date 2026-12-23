@@ -240,6 +240,8 @@ Issue #310 found that 150-ish POST/DELETE routes had silently fallen through the
 
 **When in doubt: `WRITE_ROUTES`** (fail-closed by default). PR A1 flipped the gate to **default-deny**: a POST/DELETE whose path is NOT in `READ_ONLY_SAFE` is refused in `--read-only`, whether or not it is in `WRITE_ROUTES`. Omitting a new route from BOTH sets fails CI (the classification test) AND blocks the route under `--read-only` (the gate itself). A new scan that sends unauth probe bytes is typically SAFE; a check that sends a `whoami` or uploads a ZIP is DESTRUCTIVE even when its docstring says "detection only".
 
+**Cleanup-shaped routes.** PR C set the precedent that some target-touching routes can live in `READ_ONLY_SAFE` as **restorative** actions (undo SAPMAP's own side effects). Those routes MUST be backed by a defense-in-depth guard that structurally refuses to touch anything SAPMAP didn't create — look at `modules/ops/sapmap_cleanup.py:_is_sapmap_managed_username` for the pattern (SAPMAP-prefix whitelist + SID-scoped schema match). Without that guard, the "restorative only" claim doesn't hold and the route belongs in `WRITE_ROUTES`.
+
 **Do NOT** rely on the issue reporter's rationale — the three invasive checks (`check_gw` runs whoami, `check_cve_2025_31324` uploads a ZIP, `check_cve_2022_22536` can desync the ICM) were initially mis-labelled SAFE by a classifier agent reading surface docstrings. Read the handler. Follow the module chain.
 
 ## Anti-patterns

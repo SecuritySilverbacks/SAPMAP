@@ -4,6 +4,20 @@ SAPMAP Cleanup — Delete created users and RFC destinations.
 
 Ensures all SAPMAP-created artifacts can be reliably removed
 from target systems after the assessment.
+
+Issue #310 PR C safety guard
+----------------------------
+PR C allows cleanup in ``--read-only`` mode on the thesis that cleanup
+is a RESTORATIVE action (undoes side effects SAPMAP itself produced),
+not new attack surface.  For that thesis to actually hold, the cleanup
+code must refuse to delete usernames that do NOT match SAPMAP's own
+naming scheme — otherwise a tampered state file (manual edits, a
+malicious teammate-shared snapshot, a buggy import) could sneak a
+non-SAPMAP username (DDIC, SAP*, SOLMAN_ADMIN...) into
+``node.created_users`` and have cleanup obediently BAPI_USER_DELETE
+it.  ``_is_sapmap_managed_username`` is the guard, enforced by both
+the RFC/SOAP path (``cleanup_node_users``) and the HANA SQL path
+(``_delete_user_via_dbcon``).
 """
 
 import logging
@@ -13,6 +27,23 @@ from sapmap_config import SAPMAP_USER_PREFIX
 import sapmap_rfc
 
 logger = logging.getLogger(__name__)
+
+
+def _is_sapmap_managed_username(username: str) -> bool:
+    """Return True iff ``username`` matches SAPMAP's own naming scheme
+    (``SAPMAP_USER_PREFIX`` + digits/suffix).  Guards the cleanup
+    delete-paths against state-file tampering per issue #310 PR C.
+
+    The check is intentionally strict — only a username that starts
+    with the prefix (case-insensitive) passes.  A tampered record with
+    ``DDIC``, ``SAP*``, ``SOLMAN_ADMIN`` or any SID admin user will
+    not match, so cleanup refuses it even if the record otherwise
+    looks like a ``CreatedUser``.
+    """
+    if not username:
+        return False
+    return username.strip().upper().startswith(
+        SAPMAP_USER_PREFIX.upper())
 
 
 def cleanup_node_users(node: SAPNode, state: SAPMAPState) -> dict:
@@ -58,6 +89,21 @@ def cleanup_node_users(node: SAPNode, state: SAPMAPState) -> dict:
                              if u.method != "dbcon_direct"]
 
     for user in list(node.created_users):
+        # Issue #310 PR C defense-in-depth: refuse to BAPI_USER_DELETE
+        # a username that does not match SAPMAP's own prefix.  A
+        # tampered state file (manual edit, imported from elsewhere)
+        # could otherwise sneak in DDIC / SAP* / SOLMAN_ADMIN here and
+        # cleanup would obediently remove a production system user.
+        # The check lives BEFORE the per-method dispatch so it guards
+        # every delete path (SOAP, RFC, dbcon_direct) the same way.
+        if not _is_sapmap_managed_username(user.username):
+            print(f"[-] {node.sid}: refusing to delete "
+                  f"{user.username!r} — not a SAPMAP-managed "
+                  f"username (expected prefix "
+                  f"{SAPMAP_USER_PREFIX!r}).  Leaving state entry "
+                  f"in place for operator review.")
+            result["failed"].append(user.username)
+            continue
         print(f"[*] Deleting user {user.username} from {node.sid}"
               + (f" (method={user.method})" if user.method else "")
               + "...")
@@ -159,6 +205,26 @@ def _delete_user_via_dbcon(source_node: SAPNode,
         if not schema:
             print(f"[-] cleanup dbcon_direct: schema for USR02 not "
                   f"found on {edge.host}")
+            return False
+        # Issue #310 PR C defense-in-depth: _resolve_sap_schema has a
+        # SYS.TABLES last-resort fallback that picks the FIRST schema
+        # containing USR02 when the SID-scoped candidates all miss.
+        # On a shared HANA hosting several SAP SIDs (e.g. a MDC tenant
+        # with QAS and DEV side-by-side), that fallback can land us in
+        # an UNRELATED SID's schema — DELETE over there would silently
+        # remove a user from the wrong system.  Cleanup must refuse to
+        # cross SIDs: the returned schema must match one of the
+        # SID-scoped candidates (SAP<SID> / SAP<SID>DB).
+        expected_schemas = {
+            f"SAP{target_sid.upper()}",
+            f"SAP{target_sid.upper()}DB",
+        }
+        if schema not in expected_schemas:
+            print(f"[-] cleanup dbcon_direct: resolved schema "
+                  f"{schema!r} does not match SID-scoped candidates "
+                  f"{sorted(expected_schemas)} — refusing to "
+                  f"cross-SID DELETE on shared HANA (target_sid="
+                  f"{target_sid}).")
             return False
         # Delete rows in reverse dependency order.  All four tables
         # keyed by (MANDT, BNAME).  A missing row on any is fine —

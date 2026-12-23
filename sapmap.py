@@ -299,13 +299,15 @@ def main():
                              "Falls back to the C SDK if unavailable.")
     parser.add_argument("--read-only", action="store_true",
                         help="Disable every destructive action — no user "
-                             "creation, no OS exec, no exploit, no cleanup, "
-                             "no ransapware, no SecStore/DBCON dumps.  "
+                             "creation, no OS exec, no exploit, no "
+                             "ransapware, no SecStore/DBCON dumps.  "
                              "Discovery, vulnerability checks, chain "
-                             "analysis, and report export remain available.  "
-                             "Backend routes return 403; MCP write tools "
-                             "are not registered; UI hides destructive "
-                             "menu items and shows a green READ-ONLY badge.")
+                             "analysis, report export and CLEANUP of "
+                             "SAPMAP-created users (issue #310 PR C) "
+                             "remain available.  Backend routes return "
+                             "403; MCP write tools are not registered; "
+                             "UI hides destructive menu items and shows "
+                             "a green READ-ONLY badge.")
     parser.add_argument("--enable-loot-browser", action="store_true",
                         help="Enable a read-only GET /api/loot/{list,download} "
                              "endpoint that lets a remote operator browse "
@@ -358,9 +360,10 @@ def main():
         print(_bar)
         print("             READ-ONLY MODE — exploits disabled")
         print(_bar)
-        print("  Discovery, vulnerability checks, chain analysis, and")
-        print("  report export remain available.  Every destructive")
-        print("  action (create-user, exploit, autopwn, cleanup,")
+        print("  Discovery, vulnerability checks, chain analysis,")
+        print("  report export and CLEANUP of SAPMAP-created users")
+        print("  (issue #310 PR C) remain available.  Every other")
+        print("  destructive action (create-user, exploit, autopwn,")
         print("  ransapware, SecStore/DBCON dumps) is blocked.")
         print(_bar)
         print()
