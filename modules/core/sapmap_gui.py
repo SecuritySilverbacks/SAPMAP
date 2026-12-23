@@ -4379,12 +4379,12 @@ WRITE_ROUTES = frozenset({
     "/api/node/<sid>/forge_and_fanout",
     # TCP/IP destination creation (writes to RFCDES)
     "/api/node/<sid>/create_tcpip_dest",
-    # Cleanup (removes created users) — stays gated in A0 so operator
-    # intent is explicit.  PR C (per issue #310 suggestion) will move
-    # cleanup to READ_ONLY_SAFE so orphaned users from pre-read-only
-    # runs can be removed in read-only mode.
-    "/api/node/<sid>/cleanup",
-    "/api/actions/cleanup_all",
+    # Cleanup was in WRITE_ROUTES through PR A0/A1.  PR C (issue #310
+    # follow-up) moved both cleanup routes to READ_ONLY_SAFE: removing
+    # users that SAPMAP itself created in earlier runs is a restorative
+    # action, not new attack surface, and operators running in
+    # --read-only after an engagement still need to be able to clean
+    # up. The CLI still requires confirm=true on the MCP side.
     # Autopwn chain
     "/api/actions/autopwn",
     # Ransapware
@@ -4539,6 +4539,7 @@ READ_ONLY_SAFE = frozenset({
     "/api/actions/check_all_snc",           # unauth DIAG/router SNC-posture probe
     "/api/actions/check_all_vulns",         # loops the above passive checks
     "/api/actions/check_all_wsrfc",         # pre-auth WS Upgrade handshake
+    "/api/actions/cleanup_all",             # issue #310 PR C — remove only SAPMAP-created users
     "/api/actions/clear_created_destinations",  # local-only clear
     "/api/actions/exploit_distances",       # in-memory graph walk
     "/api/actions/password_spray/preview",  # explicit dry-run — opens no sockets
@@ -4576,6 +4577,7 @@ READ_ONLY_SAFE = frozenset({
     "/api/node/<sid>/check_router_info",    # SAProuter NIINFO/ROUTER_ADM info-leak probe
     "/api/node/<sid>/check_snc",            # unauth DIAG/router SNC-posture probe
     "/api/node/<sid>/check_wsrfc",          # non-destructive WS Upgrade handshake
+    "/api/node/<sid>/cleanup",              # issue #310 PR C — remove only SAPMAP-created users
     "/api/node/<sid>/credentials/remove",   # removes stored cred from local node.credentials
     "/api/node/<sid>/dbcon/save_peek_csv",  # writes local CSV/JSON under loot/dbcon/
     "/api/node/<sid>/deep_scan",            # port/service fingerprinting sweep

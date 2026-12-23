@@ -1058,7 +1058,7 @@ body {
        poll in initMode() below).  Green pill sits next to the logo so it's
        impossible to miss, and its :not() sibling selector keeps the layout
        identical when the mode is off. -->
-  <span id="mode-badge" class="mode-badge ro-badge" title="Read-only mode: exploits, cleanup, credential dumps and other destructive actions are disabled.  Restart SAPMAP without --read-only to enable them."
+  <span id="mode-badge" class="mode-badge ro-badge" title="Read-only mode: exploits, credential dumps and other destructive actions are disabled.  Cleanup of SAPMAP-created users is still allowed (issue #310 PR C).  Restart SAPMAP without --read-only to enable the full suite."
         style="display:none;background:#3fb950;color:#0d1117;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;margin-left:8px;letter-spacing:0.3px;vertical-align:middle">READ-ONLY</span>
   <div class="menu-item">File
     <div class="menu-dropdown">
@@ -1092,7 +1092,7 @@ body {
       <div class="dd-item write-op" onclick="showPwsprayModal()" style="color:#ffa657" title="Spray harvested credentials (issue #69) across every ABAP system on the landscape.  Pool is the union of node credentials + SecStore + DBCON + BTP destinations + SCC admin + operator wordlist.  WARNING: hits USR02 bad-logon counter — may lock accounts.">&#128299; Spray Harvested Credentials&hellip;</div>
       <div class="dd-item write-op" onclick="propagateAll()">&#128640; Auto-Propagate All</div>
       <div class="dd-item" onclick="testAllRFCs()">&#129514; Test All RFC Destinations</div>
-      <div class="dd-item write-op" onclick="cleanupAll()">&#129529; Cleanup All Users</div>
+      <div class="dd-item" onclick="cleanupAll()">&#129529; Cleanup All Users</div>
       <div class="dd-sep"></div>
       <!-- Bulk vuln checks — mirror of the map's right-click context menu so
            every "Check All …" entry is reachable without right-clicking the
@@ -1631,8 +1631,9 @@ body {
       <div class="ctx-item" data-action="ransapware_decrypt">&#128275; Decrypt (Restore)</div>
     </div>
   </div>
-  <!-- Cleanup submenu -->
-  <div class="ctx-group write-op">
+  <!-- Cleanup submenu — allowed in --read-only (issue #310 PR C):
+       removes only users SAPMAP itself created, not new attack surface. -->
+  <div class="ctx-group">
     <div class="ctx-item">&#128465; Cleanup</div>
     <div class="ctx-sub">
       <div class="ctx-item" data-action="cleanup">&#128465; Delete SAPMAP00 User</div>
@@ -1681,7 +1682,7 @@ body {
   <div class="ctx-sep"></div>
   <div class="ctx-item write-op" data-action="map_password_spray" title="Spray harvested credentials across every ABAP system on the landscape (issue #69).  WARNING: hits USR02 bad-logon counter — may lock accounts.">&#128299; Spray Harvested Credentials&hellip;</div>
   <div class="ctx-item write-op" data-action="map_propagate_all">&#128640; Auto-Propagate All</div>
-  <div class="ctx-item write-op" data-action="map_cleanup_all">&#129529; Cleanup All Users</div>
+  <div class="ctx-item" data-action="map_cleanup_all" title="Issue #310 PR C — allowed in --read-only mode (removes only users SAPMAP created in earlier runs; no new attack surface).">&#129529; Cleanup All Users</div>
   <div class="ctx-item" data-action="map_scan_all_logon_banners" title="Issue #68 — scan every ABAP dispatcher's DIAG logon banner for secrets.  Pure read, no account touched.">&#128269; Scan All Logon Banners for Secrets&hellip;</div>
   <div class="ctx-item" id="map-ctx-check-all-gw" data-action="map_check_all_gw">&#128272; Check All GW Vulnerabilities</div>
   <div class="ctx-item" id="map-ctx-check-all-betrusted" data-action="map_check_all_betrusted">&#128272; CVE-2020-6207 — Check All MS Betrusted (10KBlaze)</div>

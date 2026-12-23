@@ -42,10 +42,13 @@ def test_gui_wires_mode_endpoint_and_hook():
         "Missing before_request hook"
     assert "WRITE_ROUTES = frozenset({" in src, \
         "Missing WRITE_ROUTES set"
-    # A few critical routes must be listed
+    # A few critical routes must be listed.
+    # /api/actions/cleanup_all used to live here but moved to
+    # READ_ONLY_SAFE in issue #310 PR C (removing only SAPMAP-created
+    # users is restorative, not new attack surface — see the PR C
+    # regression suite for the pins that assert the move).
     for route in (
         '"/api/actions/autopwn"',
-        '"/api/actions/cleanup_all"',
         '"/api/node/<sid>/create_user"',
         '"/api/node/<sid>/sapcontrol_osexecute"',
         '"/api/node/<sid>/ransapware/encrypt"',

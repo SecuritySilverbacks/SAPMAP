@@ -16,6 +16,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -88,7 +89,7 @@ def _local_ip() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Read-only mode probe
+# Read-only mode probe (issue #310 PR C — fail-closed + exponential backoff)
 # ---------------------------------------------------------------------------
 # The MCP server runs as a separate process; the read-only flag lives in
 # the main SAPMAP process's memory.  We ask the server for its mode over
@@ -97,25 +98,131 @@ def _local_ip() -> str:
 # The backend still enforces via a 403, so this is a UX layer — the model
 # doesn't have to fumble through an HTTP error to learn a whole class of
 # tools is off.
-_READ_ONLY_CACHE: dict = {"checked": False, "read_only": False}
+#
+# PR C fixes two flaws from the original implementation:
+#   1. **Fail-OPEN on probe failure** — the original code caught probe
+#      exceptions and cached ``read_only=False`` forever.  Worse, ``_api``
+#      actually returns ``{"error": "..."}`` rather than raising, so a
+#      down/boot-racing backend caused ``data.get("read_only") → None →
+#      bool(None) == False``, silently opening write tools.  PR C flips
+#      the default to ``read_only=True`` so a failed probe DENIES writes.
+#   2. **Cache poisoning on failure** — the original code set
+#      ``checked=True`` even when the probe failed, so a transient
+#      hiccup during the first write-tool call locked the MCP into
+#      permanent fail-open mode.  PR C only caches a DEFINITIVE answer
+#      (probe returned {"read_only": <bool>}), and retries the probe on
+#      an exponential-backoff schedule until it succeeds.
+#
+# The backend's mode is set by a boot-time flag and does not change
+# during the process's lifetime, so once we learn it we cache it for
+# the rest of the process.
+_READ_ONLY_CACHE: dict = {
+    # True only after a DEFINITIVE probe (backend returned read_only).
+    # Until then, _is_read_only() falls through to the fail-closed
+    # default without caching a probe failure.
+    "checked": False,
+    # Safe default: assume read-only until the backend proves otherwise.
+    # A down/booting/firewalled backend MUST NOT let destructive tools
+    # through.
+    "read_only": True,
+    # Monotonic timestamp of the last probe attempt (0.0 = never).
+    "last_probe": 0.0,
+    # How many probes we have attempted so far — indexes into
+    # _READ_ONLY_BACKOFF_SCHEDULE for the next permitted retry delay.
+    "attempt_count": 0,
+}
+
+# Exponential backoff (seconds) between probe retries when the backend
+# is unreachable.  Capped at the final value — a persistently-down
+# backend retries at most once every 30 seconds.
+_READ_ONLY_BACKOFF_SCHEDULE = (1.0, 2.0, 5.0, 10.0, 30.0)
+
+# Lock protecting _READ_ONLY_CACHE.  FastMCP processes tool calls on an
+# asyncio loop, but tool handlers themselves can run on worker threads
+# (and sync tool bodies run on the ThreadPoolExecutor), so a concurrent
+# read-while-updating pattern is possible.  The lock makes the probe
+# atomic and keeps the backoff counter monotonic.
+_READ_ONLY_LOCK = threading.Lock()
 
 
 def _is_read_only() -> bool:
-    if not _READ_ONLY_CACHE["checked"]:
-        try:
-            data = _api("GET", "/api/mode", timeout=3.0)
-            _READ_ONLY_CACHE["read_only"] = bool(data.get("read_only"))
-        except Exception:
+    """Return the backend's read-only mode, fail-closed on probe failure.
+
+    First call probes ``/api/mode``; subsequent calls return the cached
+    answer.  If the probe fails (backend down, timeout, non-JSON, missing
+    key), the cache stays unset and the next call will retry — but no
+    earlier than the next slot in ``_READ_ONLY_BACKOFF_SCHEDULE``.  In
+    between retries the function returns the fail-closed default (``True``,
+    "read-only is on") so the model does not get a false green light to
+    run destructive tools.
+    """
+    # The whole function is single-threaded under _READ_ONLY_LOCK EXCEPT
+    # the HTTP probe itself (line below), which is issued outside the
+    # lock so a slow probe does not block every other tool.  The second
+    # critical section re-checks ``checked`` because another thread may
+    # have landed a successful probe while we were out of the lock.
+    with _READ_ONLY_LOCK:
+        if _READ_ONLY_CACHE["checked"]:
+            return _READ_ONLY_CACHE["read_only"]
+
+        # Honor the backoff: if the last attempt is too recent, return
+        # the fail-closed default without probing again.  We return the
+        # LITERAL ``True`` (rather than reading the cache) so the
+        # fail-closed property is structural: a future change that
+        # resets ``checked`` without resetting ``read_only`` cannot
+        # silently flip this return into fail-open.  (Adversarial-
+        # review PR C finding #2.)
+        now = time.monotonic()
+        attempts = _READ_ONLY_CACHE["attempt_count"]
+        if attempts > 0:
+            delay = _READ_ONLY_BACKOFF_SCHEDULE[
+                min(attempts - 1, len(_READ_ONLY_BACKOFF_SCHEDULE) - 1)
+            ]
+            if (now - _READ_ONLY_CACHE["last_probe"]) < delay:
+                return True
+
+        # Attempt the probe — bump the attempt counter BEFORE the HTTP
+        # call so a hung call still counts and the next thread sees the
+        # backoff window.
+        _READ_ONLY_CACHE["last_probe"] = now
+        _READ_ONLY_CACHE["attempt_count"] = attempts + 1
+
+    data = _api("GET", "/api/mode", timeout=3.0)
+    with _READ_ONLY_LOCK:
+        if _READ_ONLY_CACHE["checked"]:
+            return _READ_ONLY_CACHE["read_only"]
+        # Treat as failure UNLESS the response is a dict that both
+        # omits the ``error`` sentinel (``_api`` emits ``{"error":
+        # "..."}`` on HTTP / network failure) and carries a
+        # ``read_only`` key whose value is strictly a Python bool.
+        # Using ``is True`` / ``is False`` rather than ``bool(...)``
+        # defends against protocol drift: a future /api/mode bug that
+        # emits ``{"read_only": null}`` must fail closed rather than
+        # being silently coerced to False.  (Adversarial-review PR C
+        # finding #1.)
+        if (not isinstance(data, dict)
+                or data.get("error")
+                or "read_only" not in data):
+            return True
+        value = data["read_only"]
+        if value is True:
+            _READ_ONLY_CACHE["read_only"] = True
+        elif value is False:
             _READ_ONLY_CACHE["read_only"] = False
+        else:
+            # Non-bool value — treat as protocol drift and fail closed
+            # without caching.  The next call retries.
+            return True
         _READ_ONLY_CACHE["checked"] = True
-    return _READ_ONLY_CACHE["read_only"]
+        return _READ_ONLY_CACHE["read_only"]
 
 
 _READ_ONLY_REPLY = (
     "ERROR: SAPMAP is running in --read-only mode.  Destructive actions "
-    "(create-user, exploit, autopwn, cleanup, ransapware, SecStore / "
-    "DBCON dumps) are disabled.  Restart SAPMAP without --read-only to "
-    "enable this tool."
+    "(create-user, exploit, autopwn, ransapware, SecStore / DBCON dumps) "
+    "are disabled.  Restart SAPMAP without --read-only to enable this "
+    "tool.  (Cleanup of SAPMAP-created users is still allowed in "
+    "read-only — issue #310 PR C.)"
 )
 
 
@@ -1635,12 +1742,23 @@ def cleanup(sid: str = "", confirm: bool = False) -> str:
     """Delete SAPMAP-created users and clean up artifacts.
     REQUIRES confirm=true.
 
+    Cleanup is allowed in --read-only mode (issue #310 PR C): it only
+    removes users that SAPMAP itself created in earlier runs, so it is
+    a restorative action, not new attack surface.
+
+    Defense-in-depth: modules/ops/sapmap_cleanup.py
+    (``_is_sapmap_managed_username``) refuses to BAPI_USER_DELETE any
+    username that does not match ``SAPMAP_USER_PREFIX`` ("SAPMAP") —
+    so even a tampered state file with ``username='DDIC'`` cannot
+    cause a non-SAPMAP user to be removed.  The HANA SQL path also
+    refuses to cross SIDs on shared HANA (resolver schema must match
+    SAP<SID>/SAP<SID>DB).  ``confirm=True`` is still required so a
+    stray tool call cannot delete users silently.
+
     Args:
         sid: System SID to clean up (empty = all systems)
         confirm: Must be true to execute
     """
-    if (ro := _read_only_guard()):
-        return ro
     if not confirm:
         return json.dumps({
             "status": "blocked",
