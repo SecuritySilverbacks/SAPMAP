@@ -50,7 +50,7 @@ No build step, no linting config, no pre-commit hooks.
 
 ### GUI & Visualization
 
-- **`modules/core/sapmap_gui.py`** — 60+ Bottle REST API routes; spawns background threads for long-running operations; GUI polls for state changes (no callbacks)
+- **`modules/core/sapmap_gui.py`** — 60+ Bottle REST API routes; spawns background threads for long-running operations; GUI polls for state changes (no callbacks). Module-level `WRITE_ROUTES` + `READ_ONLY_SAFE` frozensets classify every POST/DELETE (issue #310 PR A0); `tests/test_route_classification_310.py` fails CI if a new POST/DELETE route lands without a label.
 - **`modules/core/sapmap_html.py`** — Single-page app with SVG-based interactive map; drag-drop node repositioning; no external JS dependencies
 - **`modules/core/sapmap_report.py`** — Engagement reports (Markdown + self-contained HTML) with KPI cards, SVG landscape snapshot, trust-chain analysis
 - **`modules/core/sapmap_diff.py`** — Color-coded diff between two `.sapmap` snapshots

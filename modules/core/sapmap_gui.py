@@ -4293,131 +4293,352 @@ def _node_ms_endpoint(node):
     return (node.ip or node.hostname or None, 0)
 
 
+# ===========================================================================
+# Issue #310 PR A0 — module-level read-only route classification
+# ===========================================================================
+#
+# These two frozensets classify every POST/DELETE route the Bottle app
+# registers.  The ``_readonly_gate`` before_request hook (inside
+# create_app() below) matches request.path against ``WRITE_ROUTES`` and
+# returns a 403 when ``is_read_only()`` is True.
+#
+# PR A0 moves the sets to module scope (previously local to create_app)
+# so tests + MCP + future tooling can consume them without constructing
+# a Bottle app.  Every entry is a Bottle rule string
+# (``/api/node/<sid>/foo``) matched via pre-compiled regex inside the
+# gate — no router-walk at request time.
+#
+# Classification policy (PR A0 — see issue #310):
+#
+#   WRITE_ROUTES      — Creates users, uploads files, runs OS commands,
+#                        mints tokens, plants persistence, hits auth
+#                        counters, drops credentials, extracts secrets
+#                        from the target, reads sensitive tables via
+#                        RFC, OR is a vulnerability check that executes
+#                        / uploads / disrupts (gateway whoami, CVE-2025-
+#                        31324 ZIP upload, CVE-2022-22536 ICMAD smuggle
+#                        — these three land non-invasive variants in
+#                        PR B and move to READ_ONLY_SAFE at that point).
+#   READ_ONLY_SAFE    — Only mutates local GUI / in-memory state (no
+#                        packet to the target), OR sends packets but
+#                        does NOT change target state, drop credentials,
+#                        create files, execute commands, or risk account
+#                        lockout.  Examples: scan triggers, fingerprint
+#                        probes, GUI metadata updates, state save/load,
+#                        local lock/unlock toggles, SNC wallet save,
+#                        passive CVE checks (6287, 42884, 58240), SICF
+#                        enumeration.
+#
+# The ``test_every_post_delete_route_is_classified`` CI test in
+# ``tests/test_route_classification_310.py`` fails if a route escapes
+# both sets — guaranteeing the ~150-route drift the issue reporter
+# found cannot silently re-open in future PRs.
+
+WRITE_ROUTES = frozenset({
+    # -- Pre-existing destructive routes (PR A0 inherits the full ------
+    # pre-#310 list; stale entries removed per issue callouts).
+    # LPE payload delivery
+    "/api/_lpe_blob/<token>",
+    # User creation / propagation
+    "/api/node/<sid>/create_user",
+    "/api/node/<sid>/create_user_java",
+    "/api/node/<sid>/create_user_via_rfc",
+    "/api/node/<sid>/canary_create_user",
+    "/api/actions/propagate_all",
+    # OS command execution
+    "/api/node/<sid>/sapcontrol_osexecute",
+    "/api/node/<sid>/ctcws_osexecute",
+    # Exploit primitives
+    "/api/node/<sid>/exploit_windows_lpe",
+    "/api/node/<sid>/exploit_linux_lpe",
+    "/api/node/<sid>/exploit_copyfail",
+    "/api/node/<sid>/exploit_cve_2025_31324",
+    "/api/node/<sid>/lpe",
+    "/api/node/<sid>/betrusted_chain",
+    # NAT escape-hatch override — writes attacker_ip_override on the
+    # node, driving the 10KBLAZE betrusted chain's attacker IP.
+    "/api/node/<sid>/set_attacker_ip",
+    # GW SAPXPG source-IP override — writes gw_source_ip on the node,
+    # pinning the F_SAP_INIT ncpic_lu for routed runs (issue #79/#232).
+    "/api/node/<sid>/set_gw_source_ip",
+    # Ticket forgery + fanout
+    "/api/node/<sid>/forge_ticket",
+    "/api/node/<sid>/forge_and_fanout",
+    # TCP/IP destination creation (writes to RFCDES)
+    "/api/node/<sid>/create_tcpip_dest",
+    # Cleanup (removes created users) — stays gated in A0 so operator
+    # intent is explicit.  PR C (per issue #310 suggestion) will move
+    # cleanup to READ_ONLY_SAFE so orphaned users from pre-read-only
+    # runs can be removed in read-only mode.
+    "/api/node/<sid>/cleanup",
+    "/api/actions/cleanup_all",
+    # Autopwn chain
+    "/api/actions/autopwn",
+    # Ransapware
+    "/api/node/<sid>/ransapware/fields",
+    "/api/node/<sid>/ransapware/encrypt",
+    "/api/node/<sid>/ransapware/decrypt",
+    "/api/node/<sid>/ransapware/manifest/delete",
+    "/api/ransapware/suggested_tables",
+    # BTP writes
+    "/api/node/<sid>/mint_btp_token",
+    "/api/node/<sid>/mint_btp_token_via_cert",
+    "/api/btp/mint_token_via_local_cert",
+    "/api/btp/create_user_on_target",
+    # SSH lateral
+    "/api/node/<sid>/ssh_plant_key",
+    "/api/node/<sid>/ssh_test_keys",
+    "/api/node/<sid>/ssh_harvest",
+    "/api/node/<sid>/ssh_loot_keys",
+    # DBCON writes / dumps
+    "/api/node/<sid>/dbcon/create_user",
+    "/api/node/<sid>/dbcon/custom_sql",
+    "/api/node/<sid>/dbcon/dump_auth_tables",
+    "/api/node/<sid>/dbcon/dump_usr02",
+    "/api/node/<sid>/dbcon/describe_table",
+    # Authenticated reads that dump secrets (credentials, PSE,
+    # SecStore, OAuth secrets, capability data) — gated because
+    # they require RFC auth and touch sensitive tables.
+    "/api/node/<sid>/read_usrextid",
+    "/api/node/<sid>/read_oa2c",
+    "/api/node/<sid>/harvest_scc",
+    "/api/node/<sid>/harvest_scc_hashes_via_lpe",
+    "/api/node/<sid>/harvest_scc_mappings",
+    "/api/node/<sid>/harvest_scc_ssfs",
+    "/api/node/<sid>/harvest_btp_creds",
+    "/api/node/<sid>/analyse_capabilities",
+    "/api/node/<sid>/verify_pp_impersonation",
+    "/api/node/<sid>/client_roles",
+    "/api/node/<sid>/wd_admin_set_credentials",
+    "/api/node/<sid>/wd_admin_probe_defaults",
+    "/api/node/<sid>/wd_extract_icmauth",
+    "/api/node/<sid>/check_default_creds",
+    # Password-spraying (issue #69) — hits USR02 bad-logon counter
+    # and risks lockout.
+    "/api/node/<sid>/password_spray",
+    "/api/actions/password_spray",
+    "/api/actions/password_spray/pool/wordlist",
+    "/api/actions/password_spray/reset_history",
+    # Issue #68 PR4 — logon-banner sweep (POST launcher is a write-op;
+    # the GET /status and GET /runs endpoints stay OUT so --read-only
+    # operators can watch an in-flight sweep + read history).
+    "/api/actions/scan_logon_banners",
+    "/api/actions/scan_logon_banners/reset_history",
+    # SCC destructive / auth
+    "/api/scc/<host>/probe_creds",
+    "/api/scc/<host>/pull_mappings",
+    "/api/scc/<host>/extract_keystore",
+    "/api/scc/<host>/decrypt_ssfs",
+    "/api/scc/<host>/set_credentials",
+    "/api/scc/<host>/download_user_hashes",
+    "/api/scc/<host>/lookup_hashes_online",
+    "/api/scc/<host>/probe_mappings",
+    "/api/scc/<host>/analyse_pp",
+
+    # -- New entries added by PR A0 (closes the ~150-route drift the ---
+    # issue #310 reporter identified; see tests/test_route_classification_310.py)
+    "/api/actions/check_all_betrusted",   # phase 2 runs try_betrusted_chain (attacker-IP inject)
+    "/api/actions/check_all_cve_22536",   # ICMAD smuggle probe (per issue: "can affect other ICM users")
+    "/api/actions/check_all_cve_31324",   # loops the ZIP-upload CVE probe (per issue)
+    "/api/actions/check_all_gw",          # loops check_gw_vulnerable — P3 runs whoami (per issue)
+    "/api/btp/pull_destinations/<uuid>",  # captures cleartext destination creds
+    "/api/btp/pull_destinations_for_token",  # same — fetches cleartext creds where allowed
+    "/api/btp/test_destination",          # live logon with captured creds
+    "/api/node/<sid>/betrusted",          # 10KBLAZE: injects attacker IP into gateway trust list
+    "/api/node/<sid>/capture_evasion_baseline",  # authed tier-3 evasion pre-flight (reads SAL/profile)
+    "/api/node/<sid>/cert_dest_probe",    # S_RFC+S_DEVELOP ABAP report cl_http_client
+    "/api/node/<sid>/check_copyfail",     # Linux LPE probe executes OS commands on target
+    "/api/node/<sid>/check_cve_2022_22536",  # ICMAD smuggle probe; may affect other ICM users
+    "/api/node/<sid>/check_cve_2025_31324",  # Sends ZIP upload to metadatauploader (per issue)
+    "/api/node/<sid>/check_gw",           # P3 runs whoami via SAPXPG (per issue)
+    "/api/node/<sid>/check_linux_lpe",    # Linux LPE probe runs OS commands on target
+    "/api/node/<sid>/check_windows_lpe",  # Windows LPE probe runs OS commands on target
+    "/api/node/<sid>/credentials",        # Live RFC/SOAP test_connection — hits auth counter
+    "/api/node/<sid>/dbcon/enumerate_tables",  # authed DB logon + table enum via DBCON
+    "/api/node/<sid>/dbcon/peek_table",   # direct DB read via DBCON edge
+    "/api/node/<sid>/dbcon/recon_sweep",  # HANA M_* SELECTs via captured DBCON
+    "/api/node/<sid>/dbcon/test",         # authed DB login using captured creds
+    "/api/node/<sid>/discover_colocated", # runs OS commands via exec_fn
+    "/api/node/<sid>/discover_strustsso2",  # RFC reads of STRUSTSSO2 trust (USREXTID/USRACL)
+    "/api/node/<sid>/download_hashes",    # USR02 BCODE/PASSCODE/PWDSALTEDHASH → loot
+    "/api/node/<sid>/download_java_table",  # arbitrary SELECT via deployed JSP/JDBC webshell
+    "/api/node/<sid>/download_secstore",  # ABAP SecStore/RSECTAB extract + decrypt
+    "/api/node/<sid>/download_table",     # RFC_READ_TABLE arbitrary table → loot
+    "/api/node/<sid>/enum_clients",       # DIAG logon sweep 0-999 — SAL hits
+    "/api/node/<sid>/exec_command",       # Primary OS-command dispatcher on the target
+    "/api/node/<sid>/exploit_cve_2025_42884",  # RCE: drops JSP or executes via JNDI→RMI
+    "/api/node/<sid>/exploit_cve_2026_58240_register",    # rogue ASCS gateway entry
+    "/api/node/<sid>/exploit_cve_2026_58240_unregister",  # removes planted ASCS_GW entry
+    "/api/node/<sid>/extract_java_hashes",  # UME password hashes + J2EE_CONFIGENTRY creds
+    "/api/node/<sid>/fs/download",        # TargetFS.download runs OS commands on target
+    "/api/node/<sid>/fs/list",            # Lists target dirs via OS-exec channel
+    "/api/node/<sid>/fs/stat",            # stat on target via TargetFS OS-exec
+    "/api/node/<sid>/fs/upload",          # File upload to target filesystem
+    "/api/node/<sid>/harvest_cua_hashes", # EDIDC/EDIDD USERCLONE IDoc hash extraction
+    "/api/node/<sid>/icmad_acl_bypass",   # Active CVE-2022-22536 ACL-bypass sweep
+    "/api/node/<sid>/icmad_heapdump_pull",  # uses ICMAD bypass to pull JVM heap dumps
+    "/api/node/<sid>/impact/assess",      # reads BSEG/PAYROLL and other sensitive ABAP tables
+    "/api/node/<sid>/impact_assess_java", # deploys JSP webshell + JDBC
+    "/api/node/<sid>/import_transport",   # uploads transport cofile/datafile to target
+    "/api/node/<sid>/java_secstore",      # Java SecStore extraction (drops JSP)
+    "/api/node/<sid>/pivot_colocated",    # chains GW SAPXPG against co-located SID
+    "/api/node/<sid>/probe_rsau_dyn_profile",  # authed RFC call to RSAU_API_GET_PROFILE
+    "/api/node/<sid>/probe_telemetry",    # authed RFC probe of SAL/audit posture
+    "/api/node/<sid>/propagate",          # creates SAPMAP user downstream (sibling of create_user_via_rfc)
+    "/api/node/<sid>/propagate_ticket",   # replays forged MYSAPSSO2 against trusted receivers
+    "/api/node/<sid>/read_java_destinations",  # reads J2EE_CONFIGENTRY (JCo destinations + creds)
+    "/api/node/<sid>/retrieve_rfcs",      # reads RFCDES/RFCTRUST/RFCSYSACL (destinations + creds)
+    "/api/node/<sid>/test_rfc_single",    # authed RFC/HTTP/SAPControl logon attempt
+    "/api/node/<sid>/test_rfcs",          # real RFC logons against downstream SIDs
+    "/api/node/<sid>/tier3_dbtablog_purge",       # deletes DBTABLOG rows
+    "/api/node/<sid>/tier3_java_sal_suppress",    # mutates Java SAL categories via LogController JSP
+    "/api/node/<sid>/tier3_sal_death_star_launch",  # kernel ptrace hook on target
+    "/api/node/<sid>/tier3_sal_death_star_stop",    # SIGTERMs the operator ptrace hook
+    "/api/node/<sid>/tier3_sal_slot_disable",     # disables SAL filter slot
+    "/api/node/<sid>/tier3_sal_uname_narrow",     # rewrites SAL UNAME filter
+    "/api/node/<sid>/tier3_set_param",            # mutates runtime SAP profile parameters
+    "/api/node/<sid>/tms/discover",       # authed TMSMCONF/TMSCSYS read + probe
+    "/api/node/<sid>/tms/history",        # authed RFC read of E070 (recent transports)
+    "/api/node/<sid>/tms/read_buffer",    # authed RFC read of TMSBUFFER
+    "/api/node/<sid>/tms/test",           # TMSADM RFC logon probe
+    "/api/node/<sid>/tms_impersonation_recon",    # RFC_ABAP_INSTALL_AND_RUN for USR02 impersonation
+    "/api/node/<sid>/tms_impersonation_test",     # XBP test-import job as another user
+    "/api/node/<sid>/tms_propagate",      # transport upload+import across TMS domain
+    "/api/node/<sid>/ucon_poc_disable",   # flips ucon/rfc/active=0 on target
+    "/api/node/<sid>/wd_rediscover",      # authed WD admin credentials against target
+    "/api/shell/input",                   # forwards keystrokes to active ShellSession
+    "/api/shell/start",                   # delivers reverse/bind shell payload
+})
+
+
+# Read-only-safe POST/DELETE routes — local GUI/state mutations or
+# pure reads/probes that do not modify target state.  Seeded by the
+# per-handler audit described in the issue #310 PR A0 plan.
+READ_ONLY_SAFE = frozenset({
+    "/api/actions/analyze_chains",          # in-memory RFC trust-chain graph walk
+    "/api/actions/blast_radius",            # in-memory graph walk
+    "/api/actions/check_all_cve_42884",     # passive WSDL + benign JNDI timing probe
+    "/api/actions/check_all_cve_58240",     # anonymous MS_LOGIN_2 + opcodes 82/83 (read-only)
+    "/api/actions/check_all_cve_6287",      # passive RECON probe — docstring: no admin user created
+    "/api/actions/check_all_ms",            # passive MS internal-port probe
+    "/api/actions/check_all_ms_info_disclosure",  # unauth MS text/dump info-leak probe
+    "/api/actions/check_all_router_info",   # passive SAProuter NIINFO leak probe
+    "/api/actions/check_all_snc",           # unauth DIAG/router SNC-posture probe
+    "/api/actions/check_all_vulns",         # loops the above passive checks
+    "/api/actions/check_all_wsrfc",         # pre-auth WS Upgrade handshake
+    "/api/actions/clear_created_destinations",  # local-only clear
+    "/api/actions/exploit_distances",       # in-memory graph walk
+    "/api/actions/password_spray/preview",  # explicit dry-run — opens no sockets
+    "/api/attack/save_navigator_layer",     # local file write under loot/reports/
+    "/api/btp/clear_token",                 # clears in-memory BTP tokens
+    "/api/btp/enumerate",                   # BTP control-plane reads (no credential capture)
+    "/api/btp/proxy_override",              # local proxy host + in-memory auth token edit
+    "/api/btp/set_token",                   # stores BTP JWT in process memory
+    "/api/btp/subaccount/<uuid>",           # pops subaccount from local map
+    "/api/btp/subaccount/<uuid>/lock",      # local safety-control toggle
+    "/api/btp/subaccount/<uuid>/unlock",    # local safety-control toggle
+    "/api/diff/compute",                    # reads two local .sapmap files; writes MD/HTML report
+    "/api/exit",                            # local shutdown; no target contact
+    "/api/export/report",                   # renders report from in-memory state to loot/reports/
+    "/api/findings/clear",                  # clears local findings bus
+    "/api/hostcontrol/<host>/lock",         # issue #85 host-lock toggle in local state
+    "/api/hostcontrol/<host>/unlock",       # local safety-control toggle
+    "/api/import_landscape_xml",            # parses XML + unauth RFC_SYSTEM_INFO + client enum
+    "/api/lock_whitelist",                  # edits lock-whitelist session + dotfile (DELETE + POST)
+    "/api/node/<sid>",                      # removes node from in-memory map (DELETE)
+    "/api/node/<sid>/check_cve_2020_6287",  # passive RECON probe — no admin user created
+    "/api/node/<sid>/check_cve_2025_42884", # non-destructive probe (benign SOAP + JNDI oracle)
+    "/api/node/<sid>/check_cve_2026_58240", # read-only ASCS_GW opcode-family probe
+    "/api/node/<sid>/check_ms",             # passive MS betrusted CVE-2020-6207 fingerprint
+    "/api/node/<sid>/check_ms_info_disclosure",  # read-only MS text/dump probe
+    "/api/node/<sid>/check_router_info",    # SAProuter NIINFO/ROUTER_ADM info-leak probe
+    "/api/node/<sid>/check_snc",            # unauth DIAG/router SNC-posture probe
+    "/api/node/<sid>/check_wsrfc",          # non-destructive WS Upgrade handshake
+    "/api/node/<sid>/credentials/remove",   # removes stored cred from local node.credentials
+    "/api/node/<sid>/dbcon/save_peek_csv",  # writes local CSV/JSON under loot/dbcon/
+    "/api/node/<sid>/deep_scan",            # port/service fingerprinting sweep
+    "/api/node/<sid>/discover_app_servers", # public MS logon-group broadcast (unauth)
+    "/api/node/<sid>/enum_webservices",     # pre-auth SICF URL enumeration (issue #322)
+    "/api/node/<sid>/forget_suppression",   # local-only instance suppression clear
+    "/api/node/<sid>/lock",                 # local safety-control toggle
+    "/api/node/<sid>/probe_rsau_api",       # metadata-only FUNCTION_EXISTS probe
+    "/api/node/<sid>/remove_instance",      # local-only instance suppression
+    "/api/node/<sid>/rfc_system_info",      # unauth RFCSI + SAPControl banner
+    "/api/node/<sid>/router_scan",          # port/instance discovery via NI_ROUTE tunnel
+    "/api/node/<sid>/scan_logon_banners",   # read-only — comment: no account, no command, no mutation
+    "/api/node/<sid>/set_clients",          # local node.clients + node.is_production
+    "/api/node/<sid>/set_db_type",          # local node.db_type override
+    "/api/node/<sid>/set_instance_nr",      # local instance_nr + port-label edit
+    "/api/node/<sid>/set_os_type",          # local node.os_type override
+    "/api/node/<sid>/set_saprouter",        # local node.saprouter edit
+    "/api/node/<sid>/set_sid",              # local SID rename
+    "/api/node/<sid>/set_snc_name",         # local node.snc_partnername edit
+    "/api/node/<sid>/set_telnet_override",  # local telnet host:port override
+    "/api/node/<sid>/set_type",             # local system_type (+ WD topology discovery)
+    "/api/node/<sid>/set_wsrfc_override",   # local wsRFC override on node
+    "/api/node/<sid>/standard_scan",        # discovery sweep + RFC_SYSTEM_INFO + SAPControl
+    "/api/node/<sid>/tms_impersonation_clear",  # local TMS dest fields clear
+    "/api/node/<sid>/unlock",               # local safety-control toggle
+    "/api/node/<sid>/unsuppress_instance",  # local suppression lift
+    "/api/node/add",                        # local SAPNode add + unauth RFCSI auto-enrich
+    "/api/scan/start",                      # local scan thread launch
+    "/api/scan/stop",                       # local scan stop signal
+    "/api/scc/<host>",                      # local SCC map pop (DELETE)
+    "/api/scc/<host>/lock",                 # local safety-control toggle
+    "/api/scc/<host>/unlock",               # local safety-control toggle
+    "/api/settings/local",                  # local settings.local.json edit (0600)
+    "/api/settings/password",               # local SAPMAP_PASSWORD config edit
+    "/api/shell/stop",                      # local shell-session stop
+    "/api/snc/save",                        # local SNC posture persist
+    "/api/snc/test",                        # local sapgenpse get_my_name
+    "/api/snc/wallet/activate",             # local active-SNC-credential selection
+    "/api/snc/wallet/clear",                # local active-SNC-credential clear
+    "/api/state/load",                      # local .sapmap load
+    "/api/state/save",                      # local .sapmap save
+    "/api/state/upload",                    # local .sapmap replace from upload
+})
+
+
 def create_app(api: SAPMAPApi) -> Bottle:
     app = Bottle()
 
     # -- Read-only guard --------------------------------------------------
-    # When the process was started with --read-only, every destructive
-    # route returns 403 with a structured error the frontend can render
-    # as a toast.  Implemented as a before_request hook that matches
-    # request.route.rule against a maintained set of write-route
-    # patterns — one place to look, no risk of forgetting the decorator
-    # on a new endpoint (the WRITE_ROUTES set has to be updated
-    # explicitly, so the intent is visible in review).
+    # Issue #310 PR A0 — route classification:  every POST / DELETE
+    # route is now explicitly labelled as either in ``WRITE_ROUTES``
+    # (destructive — the ``before_request`` hook below denies them when
+    # the process runs with ``--read-only``) or in ``READ_ONLY_SAFE``
+    # (allowed under read-only; local GUI/state mutations, pure reads,
+    # or probes that don't modify the target).  The classification
+    # covers 220 live POST/DELETE routes.
     #
-    # The frontend ALSO hides these actions via a body.read-only CSS
-    # class fed by /api/mode, so the 403 is a defence-in-depth
+    # The CI test ``tests/test_route_classification_310.py`` walks the
+    # registered Bottle app at import time and FAILS if a new POST /
+    # DELETE route is added without a label — so the ~150-route drift
+    # the issue reporter found cannot silently re-open.
+    #
+    # PR A0 ships the registry + the CI test.  It also folds the 71
+    # newly-identified destructive routes into ``WRITE_ROUTES`` so
+    # ``--read-only`` now actually denies them (behaviour change — a
+    # security FIX matching the issue's stated intent).  PR A1 will
+    # flip the gate direction from "deny allowlist of WRITE" to "permit
+    # allowlist of SAFE" so new routes fail-closed by default.  The
+    # three invasive vulnerability checks (gateway-whoami, CVE-2025-
+    # 31324 ZIP upload, CVE-2022-22536 ICMAD smuggle) are in
+    # ``WRITE_ROUTES`` for A0 and will land a non-invasive variant in
+    # PR B that moves them back to ``READ_ONLY_SAFE``.
+    #
+    # The frontend ALSO hides destructive actions via a body.read-only
+    # CSS class fed by /api/mode, so the 403 is a defence-in-depth
     # guarantee — an operator hitting the API directly (or an MCP tool
     # that slipped through, or a script) still gets refused.
     from sapmap_mode import is_read_only
 
-    # Route rules that mutate target state or dump credentials.  Kept
-    # as Bottle rule strings ('/api/node/<sid>/foo') so we can match
-    # them without regex work at request time.  Discovery, vulnerability
-    # checks, chain analysis, and report export are intentionally
-    # ABSENT — they stay available in read-only mode.
-    WRITE_ROUTES = frozenset({
-        # LPE payload delivery
-        "/api/_lpe_blob/<token>",
-        # User creation / propagation
-        "/api/node/<sid>/create_user",
-        "/api/node/<sid>/create_user_java",
-        "/api/node/<sid>/create_user_via_rfc",
-        "/api/node/<sid>/canary_create_user",
-        "/api/actions/propagate_all",
-        # OS command execution
-        "/api/node/<sid>/sapcontrol_osexecute",
-        "/api/node/<sid>/ctcws_osexecute",
-        # Exploit primitives
-        "/api/node/<sid>/exploit_windows_lpe",
-        "/api/node/<sid>/exploit_linux_lpe",
-        "/api/node/<sid>/exploit_copyfail",
-        "/api/node/<sid>/exploit_cve_2025_31324",
-        "/api/node/<sid>/lpe",
-        "/api/node/<sid>/betrusted_chain",
-        # NAT escape-hatch override — writes attacker_ip_override on the
-        # node, driving the 10KBLAZE betrusted chain's attacker IP.
-        "/api/node/<sid>/set_attacker_ip",
-        # GW SAPXPG source-IP override — writes gw_source_ip on the node,
-        # pinning the F_SAP_INIT ncpic_lu for routed runs (issue #79/#232).
-        "/api/node/<sid>/set_gw_source_ip",
-        "/api/node/<sid>/dpmon_sapstar",
-        # Ticket forgery + fanout
-        "/api/node/<sid>/forge_ticket",
-        "/api/node/<sid>/forge_and_fanout",
-        # TCP/IP destination creation (writes to RFCDES)
-        "/api/node/<sid>/create_tcpip_dest",
-        # Cleanup (removes created users)
-        "/api/node/<sid>/cleanup",
-        "/api/actions/cleanup_all",
-        # Autopwn chain
-        "/api/actions/autopwn",
-        # Ransapware
-        "/api/node/<sid>/ransapware/fields",
-        "/api/node/<sid>/ransapware/encrypt",
-        "/api/node/<sid>/ransapware/decrypt",
-        "/api/node/<sid>/ransapware/manifest/delete",
-        "/api/ransapware/suggested_tables",
-        # BTP writes
-        "/api/node/<sid>/mint_btp_token",
-        "/api/node/<sid>/mint_btp_token_via_cert",
-        "/api/btp/mint_token_via_local_cert",
-        "/api/btp/create_user_on_target",
-        # SSH lateral
-        "/api/node/<sid>/ssh_plant_key",
-        "/api/node/<sid>/ssh_test_keys",
-        "/api/node/<sid>/ssh_harvest",
-        "/api/node/<sid>/ssh_loot_keys",
-        # DBCON writes / dumps
-        "/api/node/<sid>/dbcon/create_user",
-        "/api/node/<sid>/dbcon/custom_sql",
-        "/api/node/<sid>/dbcon/dump_auth_tables",
-        "/api/node/<sid>/dbcon/dump_usr02",
-        "/api/node/<sid>/dbcon/describe_table",
-        # Authenticated reads that dump secrets (credentials, PSE,
-        # SecStore, OAuth secrets, capability data) — gated because
-        # they require RFC auth and touch sensitive tables.
-        "/api/node/<sid>/read_usrextid",
-        "/api/node/<sid>/read_oa2c",
-        "/api/node/<sid>/harvest_scc",
-        "/api/node/<sid>/harvest_scc_hashes_via_lpe",
-        "/api/node/<sid>/harvest_scc_mappings",
-        "/api/node/<sid>/harvest_scc_ssfs",
-        "/api/node/<sid>/harvest_btp_creds",
-        "/api/node/<sid>/analyse_capabilities",
-        "/api/node/<sid>/verify_pp_impersonation",
-        "/api/node/<sid>/client_roles",
-        "/api/node/<sid>/wd_admin_set_credentials",
-        "/api/node/<sid>/wd_admin_probe_defaults",
-        "/api/node/<sid>/wd_extract_icmauth",
-        "/api/node/<sid>/check_default_creds",
-        # Password-spraying (issue #69) — hits USR02 bad-logon
-        # counter and risks lockout.  The pool/wordlist POST is also
-        # a mutation (session store); the GET /api/actions/password_
-        # spray/pool stays out of this set so operators in --read-only
-        # mode can still inspect what has been loaded.
-        "/api/node/<sid>/password_spray",
-        "/api/actions/password_spray",
-        "/api/actions/password_spray/pool/wordlist",
-        "/api/actions/password_spray/reset_history",
-        # Issue #68 PR4 — logon-banner sweep.  The POST launcher is a
-        # write-op (spawns a daemon-thread sweep + mutates
-        # state.logon_banner_runs).  The GET /status and GET /runs
-        # endpoints stay OUT of this set so --read-only operators can
-        # still watch an in-flight sweep + read history.
-        "/api/actions/scan_logon_banners",
-        "/api/actions/scan_logon_banners/reset_history",
-        # SCC destructive / auth
-        "/api/scc/<host>/probe_creds",
-        "/api/scc/<host>/pull_mappings",
-        "/api/scc/<host>/extract_keystore",
-        "/api/scc/<host>/decrypt_ssfs",
-        "/api/scc/<host>/set_credentials",
-        "/api/scc/<host>/download_user_hashes",
-        "/api/scc/<host>/lookup_hashes_online",
-        "/api/scc/<host>/probe_mappings",
-        "/api/scc/<host>/analyse_pp",
-    })
+    # Both WRITE_ROUTES and READ_ONLY_SAFE are promoted to module scope
+    # (see module-level definitions near the top of this file) so tests
+    # and external tooling can read them without constructing the
+    # Bottle app.  The local references here keep the existing closures
+    # in this function body working unchanged.
+    WRITE_ROUTES = globals()["WRITE_ROUTES"]
 
     # Bottle's 'before_request' hook fires BEFORE the router picks a
     # route, so request.route is not populated yet (touching it raises
