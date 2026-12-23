@@ -238,7 +238,7 @@ Issue #310 found that 150-ish POST/DELETE routes had silently fallen through the
 - **`WRITE_ROUTES`** — the route creates users, uploads files, runs OS commands, mints tokens, plants persistence, hits auth counters, drops credentials, extracts secrets from the target, reads sensitive tables via RFC, or is a vulnerability check that executes / uploads / disrupts.
 - **`READ_ONLY_SAFE`** — the route only mutates local GUI / in-memory state (no packet to the target) OR sends packets but does NOT change target state, drop credentials, create files, execute commands, or risk account lockout.
 
-**When in doubt: `WRITE_ROUTES`** (fail-closed). A new scan that sends unauth probe bytes is typically SAFE; a check that sends a `whoami` or uploads a ZIP is DESTRUCTIVE even when its docstring says "detection only".
+**When in doubt: `WRITE_ROUTES`** (fail-closed by default). PR A1 flipped the gate to **default-deny**: a POST/DELETE whose path is NOT in `READ_ONLY_SAFE` is refused in `--read-only`, whether or not it is in `WRITE_ROUTES`. Omitting a new route from BOTH sets fails CI (the classification test) AND blocks the route under `--read-only` (the gate itself). A new scan that sends unauth probe bytes is typically SAFE; a check that sends a `whoami` or uploads a ZIP is DESTRUCTIVE even when its docstring says "detection only".
 
 **Do NOT** rely on the issue reporter's rationale — the three invasive checks (`check_gw` runs whoami, `check_cve_2025_31324` uploads a ZIP, `check_cve_2022_22536` can desync the ICM) were initially mis-labelled SAFE by a classifier agent reading surface docstrings. Read the handler. Follow the module chain.
 

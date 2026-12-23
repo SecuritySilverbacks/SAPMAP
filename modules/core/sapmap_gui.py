@@ -4294,13 +4294,26 @@ def _node_ms_endpoint(node):
 
 
 # ===========================================================================
-# Issue #310 PR A0 — module-level read-only route classification
+# Issue #310 PR A0 + A1 — module-level read-only route classification
 # ===========================================================================
 #
 # These two frozensets classify every POST/DELETE route the Bottle app
 # registers.  The ``_readonly_gate`` before_request hook (inside
-# create_app() below) matches request.path against ``WRITE_ROUTES`` and
-# returns a 403 when ``is_read_only()`` is True.
+# create_app() below) denies any POST/DELETE whose path is NOT in
+# ``READ_ONLY_SAFE`` when ``is_read_only()`` is True — i.e. fail-closed
+# by default (PR A1).  ``WRITE_ROUTES`` is kept as documentation + a CI
+# invariant partner: the test
+# ``tests/test_route_classification_310.py`` asserts every registered
+# POST/DELETE route is in EXACTLY ONE of the two sets, so a new route
+# added without a label fails CI.
+#
+# Why two sets instead of one allowlist?
+#   * ``WRITE_ROUTES`` records *why* each destructive route is
+#     destructive (per-entry comments), which is the artefact an
+#     operator or reviewer reads to understand the gate.
+#   * ``READ_ONLY_SAFE`` is the operational truth used by the gate —
+#     the set an unknown route must prove membership in to run under
+#     ``--read-only``.
 #
 # PR A0 moves the sets to module scope (previously local to create_app)
 # so tests + MCP + future tooling can consume them without constructing
@@ -4603,29 +4616,33 @@ def create_app(api: SAPMAPApi) -> Bottle:
     app = Bottle()
 
     # -- Read-only guard --------------------------------------------------
-    # Issue #310 PR A0 — route classification:  every POST / DELETE
-    # route is now explicitly labelled as either in ``WRITE_ROUTES``
-    # (destructive — the ``before_request`` hook below denies them when
-    # the process runs with ``--read-only``) or in ``READ_ONLY_SAFE``
-    # (allowed under read-only; local GUI/state mutations, pure reads,
-    # or probes that don't modify the target).  The classification
-    # covers 220 live POST/DELETE routes.
+    # Issue #310 PR A0 + A1 — route classification + fail-closed gate.
     #
-    # The CI test ``tests/test_route_classification_310.py`` walks the
-    # registered Bottle app at import time and FAILS if a new POST /
-    # DELETE route is added without a label — so the ~150-route drift
-    # the issue reporter found cannot silently re-open.
+    # PR A0 shipped the classification registry (module-level
+    # ``WRITE_ROUTES`` + ``READ_ONLY_SAFE``) and a CI test that asserts
+    # every registered POST/DELETE route is in EXACTLY ONE of the two
+    # sets.  The gate itself still denied by WRITE_ROUTES membership —
+    # fail-OPEN for anything that escaped the classification.
     #
-    # PR A0 ships the registry + the CI test.  It also folds the 71
-    # newly-identified destructive routes into ``WRITE_ROUTES`` so
-    # ``--read-only`` now actually denies them (behaviour change — a
-    # security FIX matching the issue's stated intent).  PR A1 will
-    # flip the gate direction from "deny allowlist of WRITE" to "permit
-    # allowlist of SAFE" so new routes fail-closed by default.  The
-    # three invasive vulnerability checks (gateway-whoami, CVE-2025-
-    # 31324 ZIP upload, CVE-2022-22536 ICMAD smuggle) are in
-    # ``WRITE_ROUTES`` for A0 and will land a non-invasive variant in
-    # PR B that moves them back to ``READ_ONLY_SAFE``.
+    # PR A1 (this commit) FLIPS the gate direction: a POST/DELETE whose
+    # path is not in ``READ_ONLY_SAFE`` is denied.  New routes added by
+    # future PRs are now fail-CLOSED under ``--read-only`` by default —
+    # the author must explicitly add them to ``READ_ONLY_SAFE`` if they
+    # are truly safe (and the CI test asserts they are also NOT in
+    # ``WRITE_ROUTES``, catching accidental mis-classification).
+    #
+    # On the CURRENT codebase the behaviour is identical: A0's full
+    # classification means every registered POST/DELETE is in exactly
+    # one set, so the flip is a semantic strengthening, not a visible
+    # behaviour change for any route that ships today.  The win is
+    # entirely about FUTURE drift — an operator can't be silently
+    # exposed to a new destructive action by someone forgetting to add
+    # it to WRITE_ROUTES.
+    #
+    # The three invasive vulnerability checks (gateway-whoami,
+    # CVE-2025-31324 ZIP upload, CVE-2022-22536 ICMAD smuggle) stay in
+    # WRITE_ROUTES / out of READ_ONLY_SAFE — PR B will land non-invasive
+    # variants and move them back to READ_ONLY_SAFE then.
     #
     # The frontend ALSO hides destructive actions via a body.read-only
     # CSS class fed by /api/mode, so the 403 is a defence-in-depth
@@ -4639,17 +4656,25 @@ def create_app(api: SAPMAPApi) -> Bottle:
     # Bottle app.  The local references here keep the existing closures
     # in this function body working unchanged.
     WRITE_ROUTES = globals()["WRITE_ROUTES"]
+    READ_ONLY_SAFE = globals()["READ_ONLY_SAFE"]
 
     # Bottle's 'before_request' hook fires BEFORE the router picks a
     # route, so request.route is not populated yet (touching it raises
-    # RuntimeError).  Instead, pre-compile each write rule to a regex
-    # that matches request.path — '<name>' path params become one URL
-    # segment '[^/]+'.  Matched once per request; ~45 patterns; cheap.
+    # RuntimeError).  Instead, pre-compile each rule to a regex that
+    # matches request.path — '<name>' path params become one URL
+    # segment '[^/]+'.  _WRITE_PATH_PATTERNS is kept to label the
+    # matched rule in the 403 payload (operator UX).
+    # _READ_ONLY_SAFE_PATTERNS is the gate itself (PR A1).
     import re as _re
-    _WRITE_PATH_PATTERNS = tuple(
-        _re.compile("^" + _re.sub(r"<[^>]+>", "[^/]+", rule) + "$")
-        for rule in WRITE_ROUTES
-    )
+
+    def _compile_rule_patterns(rules):
+        return tuple(
+            _re.compile("^" + _re.sub(r"<[^>]+>", "[^/]+", rule) + "$")
+            for rule in rules
+        )
+
+    _WRITE_PATH_PATTERNS = _compile_rule_patterns(WRITE_ROUTES)
+    _READ_ONLY_SAFE_PATTERNS = _compile_rule_patterns(READ_ONLY_SAFE)
 
     def _matched_write_rule(path: str) -> str:
         for rule, pat in zip(WRITE_ROUTES, _WRITE_PATH_PATTERNS):
@@ -4657,13 +4682,36 @@ def create_app(api: SAPMAPApi) -> Bottle:
                 return rule
         return ""
 
+    def _matched_safe_rule(path: str) -> str:
+        for rule, pat in zip(READ_ONLY_SAFE, _READ_ONLY_SAFE_PATTERNS):
+            if pat.match(path):
+                return rule
+        return ""
+
+    # Only POST/DELETE get gated.  SAPMAP uses no PUT/PATCH anywhere
+    # today (only GET/POST/DELETE across 227 routes — audited at the
+    # time of PR A1), and GET is never a destructive verb in this
+    # codebase.  Hard-coding the set keeps the gate from ever denying
+    # a benign GET /api/x by accident.
+    _GATED_METHODS = frozenset({"POST", "DELETE"})
+
     @app.hook("before_request")
     def _readonly_gate():
         if not is_read_only():
             return
-        rule = _matched_write_rule(request.path)
-        if not rule:
+        if request.method.upper() not in _GATED_METHODS:
             return
+        if _matched_safe_rule(request.path):
+            return
+        # Fail-closed: a POST/DELETE whose path is not in
+        # READ_ONLY_SAFE is denied.  Report the matched WRITE_ROUTES
+        # rule when known (operator-friendly message) and fall back to
+        # the raw path for a route the registry has not seen — which
+        # should never happen on an app that passes the classification
+        # CI test, but is possible from a direct Bottle-level route
+        # injection (tests do this) or a future unlabelled route that
+        # somehow bypassed the test.
+        rule = _matched_write_rule(request.path) or request.path
         # before_request hooks can't return a body directly; raise
         # HTTPResponse to short-circuit with the JSON payload.
         from bottle import HTTPResponse
