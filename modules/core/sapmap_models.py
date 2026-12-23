@@ -740,6 +740,11 @@ class SAPNode:
     os_type: str = ""
     db_type: str = ""                   # HDB, ORA, MSS, ADA, DB6
     kernel: str = ""
+    # Kernel patch level (RFCKERNPL from /sap/public/info).  Issue #310
+    # PR B — needed for the passive ICMAD (CVE-2022-22536) check which
+    # discriminates patched vs vulnerable by kernel release + patch level
+    # against the SAP Note 3123396 fix-boundary table.
+    kernel_patch: str = ""
     sap_release: str = ""
     # External DBs this ABAP calls via NATIVE_SQL / ADBC (DBCON
     # entries paired with RSECTAB /DBCON/<CONNAME> passwords).
@@ -1633,6 +1638,7 @@ class SAPNode:
             "os_type": self.os_type,
             "db_type": self.db_type,
             "kernel": self.kernel,
+            "kernel_patch": self.kernel_patch,
             "sap_release": self.sap_release,
             "dbcon_edges": [e.to_dict() for e in (self.dbcon_edges or [])],
             "cua_role": self.cua_role,
@@ -1808,6 +1814,7 @@ class SAPNode:
             os_type=d.get("os_type", ""),
             db_type=d.get("db_type", ""),
             kernel=d.get("kernel", ""),
+            kernel_patch=d.get("kernel_patch", ""),
             sap_release=d.get("sap_release", ""),
             dbcon_edges=[DBCONConnection.from_dict(e)
                          for e in d.get("dbcon_edges", [])],
