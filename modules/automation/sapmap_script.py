@@ -30,14 +30,17 @@ Supported actions:
     # WebSocket RFC (issue #305) — pre-auth transport detection
     check_wsrfc, check_all_wsrfc, set_wsrfc_override,
     # ABAP vuln checks + exploitation
-    check_gw, check_ms, check_cve_6287, betrusted, betrusted_chain,
+    check_gw, check_gw_passive, check_ms, check_cve_6287,
+    betrusted, betrusted_chain,
     create_user, create_user_via_rfc, retrieve_rfcs, test_rfcs,
     test_rfc_single, download_hashes, download_secstore, download_table,
     import_transport, create_tcpip_dest, cleanup, cleanup_all,
     # ICMAD (CVE-2022-22536)
-    check_cve_22536, icmad_acl_bypass, icmad_heapdump_pull,
+    check_cve_22536, check_cve_22536_passive,
+    icmad_acl_bypass, icmad_heapdump_pull,
     # Java vuln checks + data extraction
-    check_cve_31324, check_cve_42884, java_secstore, extract_java_hashes,
+    check_cve_31324, check_cve_31324_passive, check_cve_42884,
+    java_secstore, extract_java_hashes,
     read_java_destinations, download_java_table, impact_assess_java,
     # Java exploitation (--confirm)
     exploit_cve_31324, exploit_cve_42884, create_user_java,
@@ -103,7 +106,9 @@ Supported actions:
     lock_btp_subaccount, unlock_btp_subaccount,
     lock_whitelist_add, lock_whitelist_remove,
     # Macros (expanded at load time into multiple sub-steps)
-    java_pipeline
+    java_pipeline,            # POST-EX: invasive detect + 4 JSP-drop primitives (--confirm)
+    java_pipeline_detect,     # DETECTION-only: all passive, --read-only safe
+    abap_pipeline_detect      # DETECTION-only: GW + ICMAD passive, --read-only safe
 """
 
 import json
@@ -181,6 +186,22 @@ def _map_step(step: dict) -> tuple:
 
     if action == "check_gw":
         return ("POST", f"/api/node/{target}/check_gw", {}, True)
+
+    if action == "check_gw_passive":
+        # Issue #310 PR B — Gateway SAPXPG CVE-2019-0330 detection
+        # that STOPS after P2 / F_SAP_INIT: parses the kernel's
+        # accept/deny verdict on STARTED_PRG=sapxpg but never runs
+        # the P3 whoami probe.  No process spawn on the target.
+        # Safe to run in --read-only mode.
+        #
+        # ⚠️ Invariant (PR B adversarial-review finding #6, pinned
+        # inline in sapmap_scanner.check_gw_vulnerable_passive): the
+        # passive variant deliberately does NOT set
+        # ``node.gw_vulnerable``.  Downstream actions that gate on
+        # that flag (autopwn phase2_exploit, propagation chains)
+        # will skip this node.  If you need the flag armed, run the
+        # invasive ``check_gw`` instead.
+        return ("POST", f"/api/node/{target}/check_gw_passive", {}, True)
 
     if action == "check_ms":
         return ("POST", f"/api/node/{target}/check_ms", {}, True)
@@ -353,6 +374,26 @@ def _map_step(step: dict) -> tuple:
 
     if action == "check_cve_31324":
         return ("POST", f"/api/node/{target}/check_cve_2025_31324",
+                {}, True)
+
+    if action == "check_cve_31324_passive":
+        # Issue #310 PR B — CVE-2025-31324 (VisualComposer) detection
+        # that sends a single unauth GET to /developmentserver/
+        # metadatauploader instead of a POST upload.  Classifies on
+        # status + WWW-Authenticate; body hint is required to flag
+        # vulnerable (prevents false positives on WebDispatcher
+        # catch-all 200 pages).  Never reaches the deserialiser;
+        # safe to run in --read-only mode.
+        #
+        # ⚠️ Invariant (PR B adversarial-review finding #6): this
+        # variant deliberately does NOT set
+        # ``node.cve_2025_31324_vulnerable``.  Downstream post-ex
+        # that gates on the flag (the entire ``java_pipeline`` macro
+        # from step 2 onwards, autopwn phase2_exploit) will skip
+        # this node.  If you need the flag armed, run the invasive
+        # ``check_cve_31324`` first.
+        return ("POST",
+                f"/api/node/{target}/check_cve_2025_31324_passive",
                 {}, True)
 
     if action == "check_cve_6287":
@@ -839,6 +880,12 @@ def _map_step(step: dict) -> tuple:
         #   scan_recon:       bool (default True)
         #   include_icmad_detection:       bool (default True)
         #   include_router_info_detection: bool (default True)
+        #   include_dbcon_pivot: bool (default FALSE — issue #310 PR D;
+        #                              opt-in because pivot creates
+        #                              SAPMAP00 + dumps USR02/USR04/
+        #                              UST04/USRBF2 on hdbcli-reachable
+        #                              HANA tenants that may belong to
+        #                              a different engagement.)
         return ("POST", "/api/actions/autopwn", {
             "max_waves": int(step.get("max_waves", 5)),
             "include_lpe": bool(step.get("include_lpe", False)),
@@ -851,6 +898,12 @@ def _map_step(step: dict) -> tuple:
                 step.get("include_icmad_detection", True)),
             "include_router_info_detection": bool(
                 step.get("include_router_info_detection", True)),
+            # Issue #310 PR D — DBCON pivot is opt-in.  YAML scripts
+            # must set ``include_dbcon_pivot: true`` explicitly to
+            # run phase 4b; pre-PR-D the AutoPwnConfig dataclass
+            # default was True so every scripted run executed it.
+            "include_dbcon_pivot": bool(
+                step.get("include_dbcon_pivot", False)),
             # Password-spray AutoPwn integration (issue #69, PR5).
             # Off by default; the operator opts in via this toggle.
             "include_password_spray": bool(
@@ -1028,6 +1081,25 @@ def _map_step(step: dict) -> tuple:
         # probe on every discovered ICM port.
         return ("POST", f"/api/node/{target}/check_cve_2022_22536", {},
                 True)
+
+    if action == "check_cve_22536_passive":
+        # Issue #310 PR B — ICMAD (CVE-2022-22536) patch-table-only
+        # verdict.  Reads SAP Note 3123396's fix-boundary table and
+        # the node's kernel release/patch to return vulnerable /
+        # fixed / unknown without sending the 82646-byte CL smuggle
+        # probe that could affect OTHER ICM users on the same ICM
+        # worker.  Safe to run in --read-only mode.
+        #
+        # ⚠️ Invariant (PR B adversarial-review finding #6): this
+        # variant deliberately does NOT set
+        # ``node.cve_2022_22536_vulnerable`` if the invasive
+        # sibling already populated the flag.  The passive verdict
+        # is scoped to kernel version and may be weaker than the
+        # invasive wire-level probe.  If you need the flag armed,
+        # run the invasive ``check_cve_22536``.
+        return ("POST",
+                f"/api/node/{target}/check_cve_2022_22536_passive",
+                {}, True)
 
     if action == "icmad_acl_bypass":
         # D.2 — sweep 12 hand-picked admin/recon paths through the
@@ -1618,17 +1690,65 @@ DESTRUCTIVE_ACTIONS = {
 # chain of existing actions).  All fields on the macro step (`target`,
 # `delay`, `timeout`, etc.) propagate to every sub-step.
 MACRO_ACTIONS = {
-    # Full Java post-compromise pipeline: verify CVE-2025-31324, drop
+    # Java POST-COMPROMISE pipeline — verify CVE-2025-31324, then drop
     # SecStore + harvest UME hashes + enumerate JCo destinations, then
-    # run business-impact assessment.  All steps are read-only / passive
-    # (no user creation, no RCE) — for exploitation prepend an explicit
-    # `exploit_cve_31324` step (requires --confirm).
+    # run business-impact assessment.
+    #
+    # ⚠️ Issue #310 PR D docstring correction: this macro is NOT a
+    # "read-only / passive" sweep (an earlier docstring claimed that
+    # and it was WRONG).  Steps 2-5 — ``java_secstore``,
+    # ``extract_java_hashes``, ``read_java_destinations`` and
+    # ``impact_assess_java`` — each DROP a JSP webshell via the live
+    # CVE-2025-31324 chain to extract the requested data; they are
+    # post-compromise primitives, not passive probes.
+    #
+    # Step 1 uses the INVASIVE ``check_cve_31324`` (not the PR B
+    # passive variant).  The invasive scanner sets
+    # ``node.cve_2025_31324_vulnerable = True`` on a positive hit,
+    # which the post-ex primitives in steps 2-5 gate on
+    # (sap_java_secstore_runner.py:180 ``use_cve =
+    # node.cve_2025_31324_vulnerable``).  A passive first step would
+    # leave that flag False and silently fall through to
+    # ``delivery = NONE`` on any Java-only target where
+    # CVE-2025-31324 is the only viable deploy channel
+    # (no gw/sapcontrol/42884/ctc/telnet pivot).  PR D's first-draft
+    # swap to the passive variant broke exactly this path and the
+    # adversarial review caught it — keep this step INVASIVE.
+    #
+    # The ``sapmap_gui.WRITE_ROUTES`` + ``--read-only`` gate on
+    # steps 2-5 is the correct behaviour: operators who want
+    # DETECTION-ONLY should reach for ``java_pipeline_detect``
+    # below (all passive, every sub-step in ``READ_ONLY_SAFE``).
     "java_pipeline": [
         {"action": "check_cve_31324"},
         {"action": "java_secstore"},
         {"action": "extract_java_hashes"},
         {"action": "read_java_destinations"},
         {"action": "impact_assess_java"},
+    ],
+    # Issue #310 PR D — detection-only variant of the Java pipeline.
+    # Uses passive variants of the vulnerability checks (PR B) and
+    # ONLY those checks; no post-ex primitives.  Safe to run in
+    # ``--read-only`` mode — every sub-step dispatches to a route in
+    # ``READ_ONLY_SAFE``.  Pairs CVE-2025-31324 (VisualComposer, body-
+    # hint-gated detection) with the existing non-destructive
+    # CVE-2025-42884 probe (EP PCM admin WS JNDI timing oracle) and
+    # the pre-auth WebSocket-RFC endpoint detector (issue #305 — no
+    # auth, no state written on the target).
+    "java_pipeline_detect": [
+        {"action": "check_cve_31324_passive"},
+        {"action": "check_cve_42884"},
+        {"action": "check_wsrfc"},
+    ],
+    # Issue #310 PR D — detection-only variant of the ABAP pipeline.
+    # Pairs the two PR B passive variants (Gateway SAPXPG + ICMAD
+    # patch-table-only) so operators get symmetry with
+    # ``java_pipeline_detect`` when they work an ABAP-heavy landscape.
+    # Every sub-step dispatches to a route in ``READ_ONLY_SAFE``;
+    # safe to run under ``--read-only``.
+    "abap_pipeline_detect": [
+        {"action": "check_gw_passive"},
+        {"action": "check_cve_22536_passive"},
     ],
 }
 
@@ -1661,8 +1781,10 @@ _ACTION_LABELS = {
     "set_credentials":        "Saving credentials",
     "scan":                   "Scanning network",
     "check_gw":               "Checking Gateway SAPXPG",
+    "check_gw_passive":       "Checking Gateway SAPXPG (passive)",
     "check_ms":               "Checking MS Betrusted",
     "check_cve_31324":        "Checking CVE-2025-31324",
+    "check_cve_31324_passive": "Checking CVE-2025-31324 (passive)",
     "check_cve_42884":        "Checking CVE-2025-42884",
     "check_wsrfc":            "Checking WebSocket RFC endpoint",
     "check_all_wsrfc":        "Sweeping WebSocket RFC endpoints",
@@ -1753,6 +1875,7 @@ _ACTION_LABELS = {
     "enum_clients":               "Enumerating clients",
     "client_roles":               "Reading client roles",
     "check_cve_22536":            "Checking CVE-2022-22536 (ICMAD)",
+    "check_cve_22536_passive":    "Checking CVE-2022-22536 (ICMAD, passive)",
     "icmad_acl_bypass":           "Running ICMAD ACL bypass",
     "icmad_heapdump_pull":        "Pulling ICMAD heap dump",
     # Web Dispatcher / ICM
