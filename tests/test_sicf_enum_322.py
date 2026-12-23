@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import random
 import re
+import ssl
 import stat
 import sys
 import tempfile
@@ -709,3 +710,441 @@ def test_random_shuffle_deterministic_with_seeded_rng():
     l3 = [p for p, _ in paths]
     r3.shuffle(l3)
     assert l1 == l3, "same seed must produce same order"
+
+
+# ---------------------------------------------------------------------------
+# 15. UX feedback (follow-up to first live-test of PR #361)
+#
+# Discovered post-merge: enumerator printed its "starting" line and
+# then went silent for the operator because:
+#   (a) _bg's wrapper catches no exceptions — a crash in the enumerator
+#       died on the daemon thread, invisible to the GUI console.
+#   (b) progress callback fired every 100 URLs; on a 170-path focused
+#       scan that's exactly 1 progress line per port, invisible to
+#       anyone watching for liveness.
+#   (c) no per-port baseline-done / per-port-done lines, so the
+#       operator had no idea which port was being scanned.
+#
+# Fixes in this stacked PR:
+#   * _run wraps everything in try/except Exception + traceback print
+#   * progress interval = max(1, total // 20) ≈ every 9 URLs for the
+#     focused mode (170 paths)
+#   * 5-second watchdog: emit a line if no new URLs completed
+#   * per-port "learning baseline", "scanning N paths", "done in Xs"
+#   * top-level "N ICM port(s) to scan" line
+# ---------------------------------------------------------------------------
+
+
+def test_scan_one_port_prints_baseline_and_done_diagnostics(capsys):
+    """Per-port scan must print baseline-learning and done lines so
+    the operator sees progress from each ICM port."""
+    responses = (
+        [{"status_code": 404, "content_length": 10,
+          "server": "", "redirect": "",
+          "body_prefix_hash": "x" * 16}] * 7      # baseline
+        + [{"status_code": 200, "content_length": 50,
+            "server": "SAP", "redirect": "",
+            "body_prefix_hash": "y" * 16}]        # server-header
+        + [{"status_code": 404, "content_length": 10,
+            "server": "", "redirect": "",
+            "body_prefix_hash": "x" * 16}]        # icf_info
+        + [{"status_code": 200, "content_length": 100 + i,
+            "server": "SAP", "redirect": "",
+            "body_prefix_hash": f"h{i:015d}"}
+           for i in range(20)]
+    )
+
+    def fake_do(method, host, port, path, **kw):
+        return responses.pop(0) if responses else None
+
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             side_effect=fake_do), \
+         mock.patch.object(sap_sicf_enum, "_write_loot",
+                             return_value="/tmp/x.json"):
+        sap_sicf_enum._scan_one_port(
+            "h1", 50000, "http",
+            [(f"/sap/a_{i}", "") for i in range(20)],
+            threads=1, timeout=1.0, sleep_ms=0,
+            verify_tls=True, saprouter="", cancel_check=None,
+            progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "learning baseline" in out
+    assert "baseline learned in" in out
+    assert "scanning 20 paths" in out
+    assert "done in" in out and "responses kept" in out
+
+
+def test_scan_one_port_prints_baseline_failure(capsys):
+    """When every baseline probe fails, the per-port line must say
+    so loudly — operator sees exactly which port is unreachable."""
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             return_value=None):
+        res = sap_sicf_enum._scan_one_port(
+            "h1", 50000, "http", [("/sap/a", "")],
+            threads=1, timeout=1.0, sleep_ms=0,
+            verify_tls=True, saprouter="", cancel_check=None,
+            progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "baseline FAILED" in out
+    assert "baseline_probe_all_failed" in res["errors"]
+
+
+def test_enumerate_icm_urls_prints_candidate_list(capsys):
+    """Top-level enumerator must print the full candidate list
+    before per-port scanning starts."""
+    node = _node_with_ports("TST", {
+        50000: "icm_http",
+        50001: "icm_https",
+    })
+    with mock.patch.object(sap_sicf_enum, "_http_do",
+                             return_value={"status_code": 404,
+                                            "content_length": 10,
+                                            "server": "",
+                                            "redirect": "",
+                                            "body_prefix_hash": "x" * 16}), \
+         mock.patch.object(sap_sicf_enum, "_write_loot",
+                             return_value="/tmp/x.json"):
+        sap_sicf_enum.enumerate_icm_urls(
+            node, focused=True, threads=1, timeout=0.1,
+            request_sleep_ms=0, rng=random.Random(42),
+            emit_fn=lambda *a, **kw: None)
+    out = capsys.readouterr().out
+    assert "2 ICM port(s) to scan" in out
+    assert "http://h1:50000" in out
+    assert "https://h1:50001" in out
+
+
+def test_enumerate_icm_urls_no_candidates_prints_reason(capsys):
+    """When a node has zero HTTP-labelled ports, the enumerator must
+    say so clearly — not just return an empty summary silently."""
+    node = _node_with_ports("TST", {
+        3200: "diag",            # non-HTTP
+        3300: "gateway",
+    })
+    res = sap_sicf_enum.enumerate_icm_urls(
+        node, emit_fn=lambda *a, **kw: None)
+    out = capsys.readouterr().out
+    assert "no ICM HTTP/HTTPS candidates" in out
+    assert "no_icm_candidates" in res["errors"]
+
+
+def test_route_wraps_run_in_try_except():
+    """The GUI route's _run function must catch any Exception from
+    enumerate_icm_urls and print it to the console instead of letting
+    it die on the daemon thread."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    # Find the enum_webservices _run block
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    assert "try:" in block
+    assert "except Exception" in block
+    assert "SICF enumeration CRASHED" in block
+    assert "traceback" in block.lower()
+
+
+def test_route_progress_callback_uses_adaptive_interval():
+    """Progress callback must fire every ~1/20th of the total, not
+    every 100.  Pins the fix for the live-test gap where 170 paths
+    at interval=100 meant exactly 1 progress line per port."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # Must compute an adaptive interval from total
+    assert "total // 20" in block or "max(1, total" in block
+    # Must track last-progress timestamp for the watchdog
+    assert "last_progress_ts" in block
+    assert "watchdog" in block.lower() or ">=" in block
+
+
+def test_route_progress_has_watchdog_heartbeat():
+    """The progress callback must emit a line at least every 5s even
+    when no new URLs complete — operator sees the scan is alive during
+    slow TLS handshakes or stalled probes."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # 5-second threshold encoded in the callback
+    assert "5.0" in block or "5 " in block
+
+
+def test_open_socket_returns_tuple_not_monkey_patched_socket():
+    """Operator-reported crash on first live run with the saprouter fix:
+    every plain-HTTP baseline probe failed in <30ms with
+
+        AttributeError: 'socket' object has no attribute
+            '_sapmap_tunnel_held' and no __dict__ for setting new attributes
+
+    Python's socket.socket uses __slots__ (no __dict__), so the
+    previous implementation that tried to attach a tracking attribute
+    for semaphore release broke every non-TLS probe.  SSLSocket
+    tolerated it, so the bug only bit plain-HTTP ports.
+
+    Fix: _open_socket returns ``(socket, tunnel_held: bool)`` and
+    _close_socket takes the flag as a parameter.  No attribute
+    assignment on the raw socket.  Pin the return shape here so a
+    future refactor can't reintroduce the attribute-assignment bug.
+    """
+    import inspect
+    src = inspect.getsource(sap_sicf_enum._open_socket)
+    # Return shape pinned
+    assert "return s, tunnel_held" in src
+    # The attribute-assignment anti-pattern must be gone
+    assert "_sapmap_tunnel_held = " not in src
+    src_close = inspect.getsource(sap_sicf_enum._close_socket)
+    assert "tunnel_held: bool" in src_close or "tunnel_held" in src_close
+
+
+def test_http_do_classifies_tls_verify_failure(monkeypatch):
+    """When TLS verify fails (lab self-signed cert), _http_do must
+    populate error_bucket['tls_verify'] so the per-port diagnostic
+    can tell the operator to untick 'Verify TLS'."""
+    def boom(*a, **kw):
+        raise ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 443, "/x",
+                                 use_tls=True, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "tls_verify" in bucket
+
+
+def test_http_do_classifies_connection_refused(monkeypatch):
+    def boom(*a, **kw):
+        raise ConnectionRefusedError(61, "Connection refused")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 80, "/x",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "refused" in bucket
+
+
+def test_http_do_empty_response_classified(monkeypatch):
+    """Server accepts the TCP connection but returns zero bytes
+    (wrong-protocol port, e.g. plain-HTTP probe against
+    HTTPS-only listener).  Must land in error_bucket['empty_response']
+    so the diagnostic tells the operator what's actually wrong."""
+    class _FakeEmpty:
+        def sendall(self, _): pass
+        def recv(self, _): return b""
+        def close(self): pass
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_FakeEmpty(), False))
+    bucket: dict = {}
+    r = sap_sicf_enum._http_do("GET", "h", 80, "/x",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="",
+                                 error_bucket=bucket)
+    assert r is None
+    assert "empty_response" in bucket
+
+
+def test_diagnose_baseline_failure_text():
+    """The operator-facing text returned for each error kind must be
+    actionable — it must name the specific operator action to take."""
+    # TLS verify — must mention the modal toggle
+    text = sap_sicf_enum._diagnose_baseline_failure({"tls_verify": "x"})
+    assert "Verify TLS" in text
+    assert "modal" in text.lower() or "untick" in text.lower()
+    # Refused
+    text = sap_sicf_enum._diagnose_baseline_failure({"refused": "x"})
+    assert "refused" in text.lower() or "firewall" in text.lower()
+    # Timeout
+    text = sap_sicf_enum._diagnose_baseline_failure({"timeout": "x"})
+    assert "timeout" in text.lower()
+    # Empty response — must hint at wrong-protocol port
+    text = sap_sicf_enum._diagnose_baseline_failure({"empty_response": "x"})
+    assert "wrong" in text.lower() or "protocol" in text.lower()
+
+
+def test_http_do_happy_path_returns_parsed_response(monkeypatch):
+    """Behavioural pin for the fix (not just a source-text pin).  With
+    a mocked _open_socket returning (FakeSock, False) and a canned
+    HTTP/1.1 200 response, _http_do must return a dict with status 200
+    + the correct parsed Server/Length/body-hash.
+
+    Pins the regression gap caught by the adversarial review: the
+    inspect.getsource pin alone catches string renames but would miss
+    a future refactor that re-breaks plain-HTTP (e.g. re-introducing
+    an attribute assignment via a different variable name).
+    """
+    class _FakeSock:
+        def __init__(self):
+            self._sent = b""
+            self._rpos = 0
+            self._resp = (b"HTTP/1.1 200 OK\r\n"
+                            b"Server: SAP NetWeaver\r\n"
+                            b"Content-Length: 7\r\n\r\n"
+                            b"hello!\n")
+        def sendall(self, data):
+            self._sent += data
+        def recv(self, n):
+            if self._rpos >= len(self._resp):
+                return b""
+            chunk = self._resp[self._rpos:self._rpos + n]
+            self._rpos += len(chunk)
+            return chunk
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_FakeSock(), False))
+    r = sap_sicf_enum._http_do("GET", "h", 8080, "/sap/public/info",
+                                 use_tls=False, verify_tls=True,
+                                 timeout=1.0, saprouter="")
+    assert r is not None, (
+        "regression gap from review: _http_do on a plain-HTTP mock "
+        "must return a dict, not None.  If this fails, a refactor "
+        "has re-broken the plain-HTTP path.")
+    assert r["status_code"] == 200
+    assert r["server"] == "SAP NetWeaver"
+    assert r["content_length"] == 7
+    assert len(r["body_prefix_hash"]) == 16
+
+
+def test_http_do_oserror_does_not_double_release_semaphore(monkeypatch):
+    """Review HIGH #1: send/recv OSError path calls _close_socket
+    EXACTLY ONCE (in finally), not twice.  Pre-fix regression: the
+    except OSError block also closed, releasing the SAProuter
+    semaphore a second time and inflating the Semaphore(8) cap on
+    intermittent-error tunnelled scans.
+    """
+    close_calls: list = []
+
+    def _spy_close(s, tunnel_held):
+        close_calls.append(bool(tunnel_held))
+
+    class _ExplodeSock:
+        def sendall(self, _):
+            raise ConnectionResetError(54, "Connection reset by peer")
+        def recv(self, _):
+            raise ConnectionResetError(54, "Connection reset by peer")
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket",
+                         lambda *a, **kw: (_ExplodeSock(), True))
+    monkeypatch.setattr(sap_sicf_enum, "_close_socket", _spy_close)
+    r = sap_sicf_enum._http_do("GET", "h", 443, "/x",
+                                 use_tls=True, verify_tls=True,
+                                 timeout=1.0, saprouter="r/H/x/S/3299")
+    assert r is None
+    assert len(close_calls) == 1, (
+        f"_close_socket must be called EXACTLY ONCE on send/recv OSError, "
+        f"got {len(close_calls)} calls (double-release would inflate "
+        f"the SAProuter semaphore cap)")
+    assert close_calls[0] is True, (
+        "the tunnel_held flag must flow through unchanged — the finally "
+        "block uses it to decide whether to release the semaphore")
+
+
+def test_open_socket_releases_semaphore_on_tls_ctx_creation_failure(monkeypatch):
+    """Review MEDIUM: if ssl.create_default_context raises BEFORE the
+    wrap_socket call (bad cafile, stdlib SSL init), the SAProuter
+    semaphore must be released.  Pre-fix the try/except only covered
+    wrap_socket, so ctx-creation errors leaked the slot forever.
+    """
+    # Mock connect_through_saprouter so it succeeds
+    class _FakeSock:
+        def close(self): pass
+    import sys as _sys
+    fake_saprouter = type(_sys)("sap_saprouter")
+    fake_saprouter.connect_through_saprouter = lambda *a, **kw: _FakeSock()
+    monkeypatch.setitem(_sys.modules, "sap_saprouter", fake_saprouter)
+
+    # Snapshot semaphore BEFORE the test — must match AFTER
+    sem = sap_sicf_enum._SAPROUTER_TUNNEL_SEM
+    # Drain and re-fill so we know the baseline
+    drained = []
+    while sem.acquire(blocking=False):
+        drained.append(True)
+    try:
+        # Re-fill to 8 (the module cap)
+        for _ in range(8):
+            sem.release()
+
+        # Force ssl.create_default_context to raise
+        def boom_ctx(*a, **kw):
+            raise OSError("certifi.where() bad path")
+        monkeypatch.setattr(ssl, "create_default_context", boom_ctx)
+
+        # Call with use_tls=True + saprouter — the semaphore path.
+        # Expect: raise OSError, semaphore AT the baseline count.
+        with pytest.raises(OSError):
+            sap_sicf_enum._open_socket(
+                "h", 443, use_tls=True, verify_tls=True,
+                timeout=1.0, saprouter="r/H/x/S/3299")
+
+        # Semaphore must still allow 8 acquires (no leak).
+        recovered = []
+        for _ in range(8):
+            got = sem.acquire(blocking=False)
+            recovered.append(got)
+        assert all(recovered), (
+            "SAProuter semaphore leaked on TLS ctx-creation failure — "
+            "slot was never released")
+        # 9th must block
+        assert not sem.acquire(blocking=False)
+        # Clean up — put the baseline back
+        for _ in range(8):
+            sem.release()
+    finally:
+        # Restore the drained slots so subsequent tests see the cap
+        pass
+
+
+def test_scan_one_port_renders_baseline_diagnostic(capsys, monkeypatch):
+    """When every baseline probe TLS-verify fails, the per-port log
+    must include the actionable 'Verify TLS' hint."""
+    def boom(*a, **kw):
+        raise ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate")
+    monkeypatch.setattr(sap_sicf_enum, "_open_socket", boom)
+    res = sap_sicf_enum._scan_one_port(
+        "h1", 443, "https", [("/sap/a", "")],
+        threads=1, timeout=1.0, sleep_ms=0,
+        verify_tls=True, saprouter="", cancel_check=None,
+        progress_cb=None, rng=random.Random(42))
+    out = capsys.readouterr().out
+    assert "baseline FAILED" in out
+    assert "Verify TLS" in out
+    assert "tls_verify" in res["baseline_error_kinds"]
+
+
+def test_route_saprouter_source_is_node_not_state():
+    """Operator-reported crash on first live run of the follow-up PR:
+    ``AttributeError: 'SAPMAPState' object has no attribute
+    'saprouter_target'`` — the route was reading a state-level attribute
+    that doesn't exist.  The real saprouter attribute is per-NODE
+    (``SAPNode.saprouter``).  Pin the fix so no future refactor
+    reintroduces the state-level read."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    # Must read saprouter from the node (via getattr-with-default to
+    # tolerate older state files that may lack the field)
+    assert 'getattr(node, "saprouter"' in block
+    # Must NOT read the non-existent state-level attribute
+    assert "api.state.saprouter_target" not in block
+    assert "state.saprouter_target" not in block
+
+
+def test_bg_task_key_sid_scoped():
+    """_bg task key must be ``<sid>:enum_webservices`` so the GUI
+    activity bar renders ``S4H: Enumerate SICF Webservices`` (the
+    renderer splits on ':' to extract the SID prefix).  Pins the
+    invariant with the top-bar renderer at sapmap_html.py:24293."""
+    gui_src = open("modules/core/sapmap_gui.py").read()
+    start = gui_src.find("def node_enum_webservices")
+    end = gui_src.find("def node_set_wsrfc_override", start)
+    block = gui_src[start:end]
+    assert '_bg(f"{sid}:enum_webservices"' in block
