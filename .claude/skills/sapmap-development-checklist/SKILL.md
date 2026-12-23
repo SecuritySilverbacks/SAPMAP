@@ -229,6 +229,19 @@ The operator clicked the action twice because they couldn't tell if it was runni
 
 **Not covered here (but expected):** cancel-check inside the worker loop so the operator can stop a runaway scan, and surfacing errors on the findings bus rather than only in logs.
 
+## Read-only mode classification — mandatory for every new POST/DELETE route
+
+**When it applies:** any new `@app.route(..., method="POST")` or `method="DELETE"` on the Bottle app in `modules/core/sapmap_gui.py`.
+
+Issue #310 found that 150-ish POST/DELETE routes had silently fallen through the `--read-only` gate because adding a route was de-coupled from classifying it. The CI test `tests/test_route_classification_310.py::test_every_post_delete_route_is_classified` now **fails on any unlabelled POST/DELETE**. Fix: add the new route to exactly one of the two module-level sets in `modules/core/sapmap_gui.py`:
+
+- **`WRITE_ROUTES`** — the route creates users, uploads files, runs OS commands, mints tokens, plants persistence, hits auth counters, drops credentials, extracts secrets from the target, reads sensitive tables via RFC, or is a vulnerability check that executes / uploads / disrupts.
+- **`READ_ONLY_SAFE`** — the route only mutates local GUI / in-memory state (no packet to the target) OR sends packets but does NOT change target state, drop credentials, create files, execute commands, or risk account lockout.
+
+**When in doubt: `WRITE_ROUTES`** (fail-closed). A new scan that sends unauth probe bytes is typically SAFE; a check that sends a `whoami` or uploads a ZIP is DESTRUCTIVE even when its docstring says "detection only".
+
+**Do NOT** rely on the issue reporter's rationale — the three invasive checks (`check_gw` runs whoami, `check_cve_2025_31324` uploads a ZIP, `check_cve_2022_22536` can desync the ICM) were initially mis-labelled SAFE by a classifier agent reading surface docstrings. Read the handler. Follow the module chain.
+
 ## Anti-patterns
 
 - **Retrofitting the matrix after the PR is drafted.** Forces awkward conversations about which boxes to skip and tempts you to "just open a follow-up for the report section". Build the matrix FIRST.
