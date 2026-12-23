@@ -61,6 +61,7 @@ No build step, no linting config, no pre-commit hooks.
 - **`modules/discovery/sapmap_rfc.py`** — Authenticated RFC operations: BAPI calls, `RFC_READ_TABLE`, destination management, user creation
 - **`modules/discovery/sap_default_creds.py`** — 16 default credential tests via DIAG; sequential to minimize lockout risk
 - **`modules/discovery/sapmap_scc_*.py`** — SAP Cloud Connector TLS fingerprint, version detection, CVE bucketing, relay reachability
+- **`modules/discovery/sap_sicf_paths.py` + `sap_sicf_enum.py`** — SICF / ICM Webservice URL enumeration (issue #322). Pure-stdlib HTTP/1.1 client with TLS + SAProuter tunnel (module-level `Semaphore(8)` cap), header-whitelist builder (no Authorization/Cookie/Upgrade), 7-probe baseline-200 learning catches custom 200-with-error-page handlers, HEAD verb-tampering on 401, 19 interesting-URL rules bound to CVE-2010-5326/2020-6207/2020-6286/2020-6308/2021-33690/2024-41730/2025-31324 plus admin-page/admin-CVE paths. Cross-module CVE dedup demotes to INFO when a dedicated check already fired. Focused list ≈170 paths (default) / full list 1633 paths (opt-in). Loot: `loot/webservices/<SID>/urlscan_<scheme>_<port>_<ts>.json` mode 0600. Node field: `SAPNode.webservice_scan` (capped 500, truncated flag).
 
 ### Exploitation
 

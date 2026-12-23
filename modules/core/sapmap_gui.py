@@ -10922,6 +10922,85 @@ def create_app(api: SAPMAPApi) -> Bottle:
         _bg(f"{sid}:check_wsrfc", "Check WebSocket RFC", _run)
         return json.dumps({"status": "started"})
 
+    @app.route("/api/node/<sid>/enum_webservices", method="POST")
+    def node_enum_webservices(sid):
+        """Issue #322: enumerate SICF / ICM webservice URLs on every
+        ``icm_http`` / ``icm_https`` / ``wd_http`` / ``wd_https`` /
+        ``java_http`` / ``java_https`` port of the node.  Pre-auth; no
+        credentials sent; saprouter honoured; TLS verify=True default.
+
+        Body (all optional):
+          focused     (bool, default True)  — focused 170-path list vs
+                       full 1633-path SAPology wordlist.
+          threads     (int, default 8, clamped 1-16)
+          timeout     (float, default 2.0, clamped 0.5-30.0)
+          sleep_ms    (int, default 100, clamped 0-5000)
+          verify_tls  (bool, default True)
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+        body = request.json or {}
+        focused = bool(body.get("focused", True))
+        # Clamp every operator input (review finding #10 — reject fat-
+        # fingered 10000-thread / -1 sleep values at the edge).
+        threads = max(1, min(16, int(body.get("threads", 8))))
+        timeout = max(0.5, min(30.0, float(body.get("timeout", 2.0))))
+        sleep_ms = max(0, min(5000, int(body.get("sleep_ms", 100))))
+        verify_tls = bool(body.get("verify_tls", True))
+
+        def _run():
+            from sap_sicf_enum import enumerate_icm_urls
+            print(f"[*] {sid}: SICF URL enumeration starting "
+                  f"(focused={focused}, threads={threads}, "
+                  f"timeout={timeout}s, sleep={sleep_ms}ms, "
+                  f"verify_tls={verify_tls}) ...")
+
+            def _progress(cur, total):
+                if cur % 100 == 0:
+                    print(f"[*] {sid}: SICF progress {cur}/{total}")
+
+            res = enumerate_icm_urls(
+                node,
+                focused=focused,
+                threads=threads,
+                timeout=timeout,
+                request_sleep_ms=sleep_ms,
+                verify_tls=verify_tls,
+                saprouter=api.state.saprouter_target or "",
+                progress_cb=_progress,
+            )
+            # Persist the summary (NOT the full response list — that
+            # lives in the per-port loot files; interesting_hits is
+            # capped at 500 inside enumerate_icm_urls).
+            node.webservice_scan = {
+                "ts":                res["ts"],
+                "focused":           res["focused"],
+                "scanned_ports":     res["scanned_ports"],
+                "total_paths":       res["total_paths"],
+                "total_hits":        res["total_hits"],
+                "interesting_hits":  res["interesting_hits"],
+                "verb_tampered":     res["verb_tampered"],
+                "server_headers":    res["server_headers"],
+                "truncated":         res["truncated"],
+                "loot_paths":        res["loot_paths"],
+                "findings_emitted":  res["findings_emitted"],
+                "errors":            res["errors"],
+            }
+            try:
+                api.state.save_snapshot()
+            except Exception:
+                pass
+            print(f"[+] {sid}: SICF enumeration done — "
+                  f"{res['total_hits']} responses kept, "
+                  f"{len(res['interesting_hits'])} interesting, "
+                  f"{res['findings_emitted']} findings emitted; "
+                  f"loot → {res['loot_paths']}")
+
+        _bg(f"{sid}:enum_webservices", "Enumerate SICF Webservices", _run)
+        return json.dumps({"status": "started"})
+
     @app.route("/api/node/<sid>/set_wsrfc_override", method="POST")
     def node_set_wsrfc_override(sid):
         """Set (or clear) a per-node WebSocket-RFC endpoint override AND
