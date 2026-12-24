@@ -379,6 +379,14 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     #   T1606         — Forge Web Credentials (the downstream
     #                   STRUSTSSO2 ticket the chain produces)
     "creds.pse_pin_secstore":    ["T1555", "T1552.004", "T1606"],
+    # Issue #21 PR 5 — HMAC signing keys from /HMAC_INDEP/ / /SMD/HMAC_ /
+    # /SIGNALL/HMAC_ / customer /Z*/HMAC_ namespaces in RSECTAB.
+    # Keys unlock URL-forgery capability for the paired application
+    # (SAPMAP never auto-forges — engagement-specific URL shape).
+    #   T1555 — recovered from a password store
+    #   T1606 — Forge Web Credentials (downstream when operator
+    #           uses the key to sign a URL out-of-band)
+    "creds.hmac_signing_key":    ["T1555", "T1606"],
     # Issue #21 PR 4 — SOA Manager consumer-proxy credentials from
     # /SOAP RUNTIME/<proxy>/<logical_port> RSECTAB entries.  The
     # recovered secret logs the operator in to the EXTERNAL endpoint

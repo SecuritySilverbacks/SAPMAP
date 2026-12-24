@@ -585,6 +585,55 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.hmac_signing_key": Remediation(
+        fix_summary=(
+            "Rotate the HMAC signing key and audit every URL / token "
+            "signed against the OLD key for the lifetime of its "
+            "maximum validity window"
+        ),
+        fix_steps=[
+            "Identify the signing application from the ident namespace "
+            "(/SMD/HMAC_SECRET = SolMan Diagnostics, /SEC/HMAC_* = "
+            "Fiori CL_SEC_BASIC_HTTP_HMAC, custom /Znnn/HMAC_* = your "
+            "own framework).  Each framework has its own key rotation "
+            "transaction — see SAP Note 1920323 for the generic "
+            "CL_HMAC_SECURE_STORE flow; the application's own admin "
+            "transaction otherwise.",
+            "Rotate the key in the signing framework.  SAPMAP has the "
+            "OLD key in operator hands; any URL / token / message that "
+            "was signed with it remains valid to its MAXIMUM declared "
+            "validity window (typically weeks for Fiori deep-links, "
+            "months for SolMan URLs).  The rotation does NOT "
+            "invalidate already-signed URLs — see step 3.",
+            "Audit the application's signed-URL consumer for the "
+            "lifetime of the longest-outstanding signature window — "
+            "look for unexpected signed-URL replays from non-trusted "
+            "source IPs.  Where the application has a server-side "
+            "signature cache / replay-protection mechanism, flush it.",
+            "Restrict S_TABU_DIS for RSECTAB (standard SecStore "
+            "hardening — same control as every other creds.* SecStore "
+            "finding).  Add an SM19 audit filter for successful reads "
+            "of RSECTAB rows matching the HMAC ident pattern.",
+        ],
+        verification=[
+            "Sign a known test URL with the OLD key and the signing "
+            "framework's standard verify call — must be rejected.",
+            "Repeat with the NEW key — must be accepted.",
+            "Re-run Extract ABAP SecStore in SAPMAP against the fixed "
+            "node; the recovered key's SHA256 fingerprint in the report "
+            "sub-section must be the NEW one.",
+        ],
+        refs=[
+            _note(1485029),
+            _note(1920323),
+            _attack("T1555"),
+            _attack("T1606"),
+        ],
+        requires_restart=False,
+        effort_minutes=180,
+        severity_if_delayed="HIGH",
+    ),
+
     "creds.soap_consumer": Remediation(
         fix_summary=(
             "Rotate the SOAP consumer-proxy password in the external "

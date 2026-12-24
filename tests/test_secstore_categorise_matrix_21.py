@@ -96,15 +96,26 @@ CATEGORISER_MATRIX = [
      "other",
      None),
 
-    # -- HMAC (narrow pre-issue-21 regex) ----------------------------
-    # TODO(issue #21 PR 5): _RE_HMAC broadens to catch /SMD/HMAC_*,
-    # /SIGNALL/HMAC_*, /ZSEC/HMAC_*, /[A-Z]+/HMAC_*.  Pre-PR 5 only
-    # /HMAC_INDEP/ matches; the others fall to 'other'.  When PR 5
-    # lands, flip the three 'other' rows below to 'hmac' + add
-    # namespace extras.
+    # -- HMAC signing keys (issue #21 PR 5: broadened) ---------------
+    # Legacy /HMAC_INDEP/ still stamps ns=HMAC_INDEP; PR 5 adds the
+    # application-specific namespaces.
     ("/HMAC_INDEP/MY_KEY",
      "hmac",
-     None),
+     {"hmac_namespace": "HMAC_INDEP"}),
+    ("/SMD/HMAC_SECRET",
+     "hmac",
+     {"hmac_namespace": "SMD"}),
+    ("/SIGNALL/HMAC_KEY",
+     "hmac",
+     {"hmac_namespace": "SIGNALL"}),
+    ("/ZSEC/HMAC_CUSTOM",
+     "hmac",
+     {"hmac_namespace": "ZSEC"}),
+    # Catch-all /XYZ/HMAC_* for customer namespaces not in the hint
+    # dictionary — stamps category='hmac' + hmac_app_hint=''.
+    ("/XYZ/HMAC_FOO",
+     "hmac",
+     {"hmac_namespace": "XYZ", "hmac_app_hint": ""}),
 
     # -- OAuth2 client secret (OA2C_CS) ------------------------------
     ("/OA2C/CS_abcdef0123456789abcdef0123456789_01",
@@ -177,12 +188,8 @@ CATEGORISER_MATRIX = [
     ("/SEC/OTHER/APP",   # /SEC/ prefix but not /SEC/BASIC/ — must stay other
      "other",
      None),
-    ("/SMD/HMAC_SECRET",
-     "other",
-     None),                          # becomes 'hmac' in PR 5
-    ("/ZSEC/HMAC_CUSTOM",
-     "other",
-     None),                          # becomes 'hmac' in PR 5
+    # (/SMD/HMAC_SECRET and /ZSEC/HMAC_CUSTOM now categorised as
+    # 'hmac' per PR 5 — see the broader matrix rows above.)
 
     # -- hard negatives (must ALWAYS be 'other') ---------------------
     ("/IDOC/MY_CHANNEL",

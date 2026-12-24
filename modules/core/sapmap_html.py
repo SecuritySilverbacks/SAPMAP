@@ -13540,7 +13540,7 @@ function showDetails(sid, opts) {
     ${(() => {
       const ss = n.secstore_entries || [];
       if (ss.length === 0) return '';
-      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#484f58',pse:'#484f58',oauth2_client:'#a371f7',basic:'#58a6ff',graph:'#00a4ef',soap_consumer:'#2da44e',other:'#484f58'};
+      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#f1c40f',pse:'#484f58',oauth2_client:'#a371f7',basic:'#58a6ff',graph:'#00a4ef',soap_consumer:'#2da44e',other:'#484f58'};
       const catLabels = {rfc:'RFC',db:'DB',cts:'CTS',smtp:'SMTP',hmac:'HMAC',pse:'PSE',oauth2_client:'OAuth',basic:'BASIC',graph:'GRAPH',soap_consumer:'SOAP',other:'?'};
       const oa2cProfiles = n.oauth2_profiles || [];
       const oa2cTests = n.oa2c_test_results || [];
@@ -13649,6 +13649,34 @@ function showDetails(sid, opts) {
               }
             }
           }
+          // Issue #21 PR 5 — HMAC signing-key enrichment.
+          // CRITICAL safety: show the SHA256 FINGERPRINT (first 16
+          // hex) + key length + namespace/app hint ONLY.  The raw
+          // key bytes exist on the entry (reveal-on-click is still
+          // in effect for the operator) but NEVER echoed into the
+          // enrichment subtitle — fingerprint is safe to screenshot
+          // / paste into Slack / ship in a report; the raw key is
+          // not.
+          let hmacExtra = '';
+          if (cat === 'hmac') {
+            const ns = e.hmac_namespace || '';
+            const hint = e.hmac_app_hint || '';
+            const klen = e.hmac_key_length || 0;
+            const fp = e.hmac_key_fingerprint || '';
+            hmacExtra += '<br><span style="color:#f1c40f;font-size:10px">'
+              + '&#128273; HMAC signing key &middot; '
+              + klen + '-byte &middot; ns=' + escHtml(ns)
+              + (hint ? ' &middot; ' + escHtml(hint) : '')
+              + '</span>';
+            if (fp) {
+              hmacExtra += '<br><span style="color:#8b949e;font-size:10px;font-family:monospace">'
+                + 'sha256(key)[0:16] = ' + escHtml(fp)
+                + '</span>';
+            }
+            hmacExtra += '<br><span style="color:#8b949e;font-size:10px;font-style:italic">'
+              + 'Operator forges URLs out-of-band (per-app signing shape varies)'
+              + '</span>';
+          }
           // Issue #21 PR 4 — SOAP consumer enrichment: show proxy
           // name + logical port, render the probe verdict when the
           // opt-in "Probe SOAP consumer endpoint" ctx-menu has
@@ -13700,6 +13728,7 @@ function showDetails(sid, opts) {
             basicExtra +
             graphExtra +
             soapExtra +
+            hmacExtra +
             pseExtra +
             '<br><span class="ss-masked" style="color:#8b949e">' + masked + '</span>' +
             '<span class="ss-plain" style="display:none;color:#3fb950">' + escHtml(pwd) + '</span>' +
