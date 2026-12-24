@@ -90,6 +90,7 @@ TECHNIQUES: Dict[str, Dict] = {
     "T1082":     {"name": "System Information Discovery",   "tactic": "TA0007"},
     "T1087":     {"name": "Account Discovery",              "tactic": "TA0007"},
     "T1087.002": {"name": "Domain Account",                 "tactic": "TA0007", "sub_of": "T1087"},
+    "T1087.004": {"name": "Cloud Account",                  "tactic": "TA0007", "sub_of": "T1087"},
     "T1518":     {"name": "Software Discovery",             "tactic": "TA0007"},
     "T1518.001": {"name": "Security Software Discovery",    "tactic": "TA0007", "sub_of": "T1518"},
     "T1526":     {"name": "Cloud Service Discovery",        "tactic": "TA0007"},
@@ -170,7 +171,12 @@ TECHNIQUES: Dict[str, Dict] = {
     "T1210":     {"name": "Exploitation of Remote Services", "tactic": "TA0008"},
     # T1550 and its sub-techniques moved from TA0005 → TA0008 in ATT&CK v19.
     "T1550":     {"name": "Use Alternate Authentication Material", "tactic": "TA0008"},
+    "T1550.001": {"name": "Application Access Token",       "tactic": "TA0008", "sub_of": "T1550"},
     "T1550.004": {"name": "Web Session Cookie",             "tactic": "TA0008", "sub_of": "T1550"},
+
+    # OAuth token theft on the SAP->Microsoft 365 trust side —
+    # used by /GRAPH/ recovered bearer tokens (issue #21 PR 3).
+    "T1528":     {"name": "Steal Application Access Token", "tactic": "TA0006"},
     "T1090":     {"name": "Proxy",                          "tactic": "TA0011"},
     "T1090.001": {"name": "Internal Proxy",                 "tactic": "TA0011", "sub_of": "T1090"},
     # Application-layer protocol (HTTPS) — populates TA0011 for
@@ -373,6 +379,22 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     #   T1606         — Forge Web Credentials (the downstream
     #                   STRUSTSSO2 ticket the chain produces)
     "creds.pse_pin_secstore":    ["T1555", "T1552.004", "T1606"],
+    # Issue #21 PR 3 — /SEC/BASIC/* HTTP basic-auth credential pairs
+    # and /GRAPH/* Microsoft Graph OAuth2 tokens in ABAP SecStore.
+    # Both are recovered-credential-store primitives (T1555).
+    # /SEC/BASIC/ pairs are also T1078 (valid accounts) because the
+    # user+pw typically logs into a paired RFC HTTP destination.
+    "creds.basic_credential":    ["T1555", "T1078"],
+    # /GRAPH/ bearer tokens unlock Microsoft Graph as the paired
+    # service account.  T1555 for the secret-store primitive,
+    # T1550.001 (Application Access Token) for the bearer-replay
+    # capability the operator can perform off-line, T1528 for the
+    # OAuth-token theft angle on the SAP->MS trust side.
+    "creds.graph_token":         ["T1555", "T1550.001", "T1528"],
+    # One-shot /me validator the GUI ctx-menu fires with operator
+    # consent — distinct from the secret-store recovery so the
+    # engagement timeline shows both events.
+    "recon.graph_me_probe":      ["T1087.004"],
     # SMTP outbound-relay credentials in the ABAP SecStore (issue #21
     # PR 1).  BC_SX_SMTP / /SMTP/<node> / /BC/XOAUTH2/<app> entries
     # hold the AUTH LOGIN passwords (or OAuth2 bearer tokens) that

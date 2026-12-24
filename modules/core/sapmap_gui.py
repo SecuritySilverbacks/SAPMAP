@@ -4377,6 +4377,14 @@ WRITE_ROUTES = frozenset({
     # Ticket forgery + fanout
     "/api/node/<sid>/forge_ticket",
     "/api/node/<sid>/forge_and_fanout",
+    # Issue #21 PR 3 — opt-in outbound Microsoft Graph /me validator
+    # for recovered /GRAPH/ bearer tokens.  WRITE_ROUTES (not
+    # READ_ONLY_SAFE) because the GET fires an outbound HTTPS call
+    # that shows up in the tenant's Entra sign-in / audit log with
+    # the operator's source IP + the compromised principal — the
+    # same observability profile as any other probe that reaches
+    # out to a third-party service.
+    "/api/node/<sid>/graph_token_verify",
     # TCP/IP destination creation (writes to RFCDES)
     "/api/node/<sid>/create_tcpip_dest",
     # Cleanup was in WRITE_ROUTES through PR A0/A1.  PR C (issue #310
@@ -12828,6 +12836,73 @@ def create_app(api: SAPMAPApi) -> Bottle:
                           f"{step.get('detail', '')[:100]}")
 
         _bg(f"{sid}:forge_ticket", "Forge MYSAPSSO2 Ticket", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/graph_token_verify", method="POST")
+    def node_graph_token_verify(sid):
+        """Issue #21 PR 3 — opt-in read-only validator for recovered
+        ``/GRAPH/`` OAuth2 bearer tokens.
+
+        Body: ``{"entry_index": int}`` indexing into
+        ``node.secstore_entries`` where ``category=='graph'``.
+
+        Fires exactly ONE outbound HTTPS GET to
+        ``graph.microsoft.com/v1.0/me`` with ``Authorization:
+        Bearer <access_token>``.  Returns the principal fields
+        (upn, displayName, id) so the operator can confirm WHICH
+        account they hold — never the token itself.
+
+        Never calls refresh-token exchange (rotates the token +
+        trips Entra audit).  Operator consent required (GUI
+        confirmation modal fronts this route).
+        """
+        response.content_type = "application/json"
+        data = request.json or {}
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        try:
+            idx = int(data.get("entry_index", -1))
+        except (TypeError, ValueError):
+            return json.dumps({"error": "entry_index must be an int"})
+
+        entries = getattr(node, "secstore_entries", None) or []
+        if idx < 0 or idx >= len(entries):
+            return json.dumps({"error": "entry_index out of range"})
+        entry = entries[idx]
+        if entry.get("category") != "graph":
+            return json.dumps({
+                "error": f"entry {idx} is category "
+                         f"{entry.get('category')!r}, not 'graph'"})
+
+        def _run():
+            from sap_graph_token_consumer import (
+                parse_graph_blob, verify_graph_token,
+            )
+            parsed = parse_graph_blob(
+                entry.get("password") or b"")
+            token = parsed.get("access_token") or ""
+            if not token:
+                print(f"[-] {sid}: /GRAPH/ entry {idx} has no "
+                      f"access_token after parse")
+                return
+            r = verify_graph_token(token)
+            print(f"[{'+'if r['valid'] else '-'}] {sid}: "
+                  f"graph /me verify: valid={r['valid']} "
+                  f"status={r['status']} principal="
+                  f"{r['principal'].get('upn', '?')!r} "
+                  f"error={r.get('error', '')!r}")
+            # Stash the verdict on the entry so the GUI panel
+            # can render it next to the row.
+            entry["graph_verify_result"] = r
+            try:
+                api.state.save_async()
+            except Exception:
+                pass
+
+        _bg(f"{sid}:graph_verify_{idx}",
+            "Verify /GRAPH/ token via /me", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/propagate_ticket", method="POST")

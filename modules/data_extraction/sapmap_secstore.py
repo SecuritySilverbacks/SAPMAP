@@ -1800,6 +1800,17 @@ _RE_HMAC = re.compile(r"^/HMAC_INDEP/")
 # with hyphens stripped, NN is a sequence number for rotated secrets.
 _RE_OA2C_CS = re.compile(
     r"^/OA2C/CS_([0-9A-Fa-f]{32})_(\d+)\s*$")
+# Issue #21 PR 3 — /SEC/BASIC/ HTTP basic-auth credential pairs and
+# /GRAPH/ Microsoft Graph OAuth2 bearer+refresh tokens.  Both
+# previously fell through to category='other' with no parsed fields.
+# Anchored regexes (not prefix-substring) to avoid false-positives
+# on customer namespaces that happen to contain /SEC/ or /GRAPH/.
+#   /SEC/BASIC/<app_id>            — single-user basic creds
+#   /SEC/BASIC/<app_id>/<user_id>  — per-user basic creds
+#   /GRAPH/<tenant>                — Microsoft 365 tenant OAuth2 blob
+#   /GRAPH/<tenant>/<client_id>    — per-client token
+_RE_SEC_BASIC = re.compile(r"^/SEC/BASIC/([^/]+)(?:/(.+))?$")
+_RE_GRAPH     = re.compile(r"^/GRAPH/([^/]+)(?:/(.+))?$")
 # Issue #21 PR 1 — SMTP outbound-relay passwords.
 #   BC_SX_SMTP            — single-node default SCOT SMTP password
 #   BC_SX_SMTP_<node_id>  — per-node SCOT SMTP password (multi-relay)
@@ -1896,6 +1907,22 @@ def categorise_entry(entry: dict) -> dict:
         entry["category"]    = "oauth2_client"
         entry["client_uuid"] = m.group(1).lower()
         entry["secret_seq"]  = m.group(2)
+        return entry
+
+    # --- /SEC/BASIC/* HTTP basic-auth credential pairs (issue #21 PR 3) ---
+    m = _RE_SEC_BASIC.match(ident)
+    if m:
+        entry["category"]      = "basic"
+        entry["basic_app_id"]  = m.group(1)
+        entry["basic_user_id"] = m.group(2) or ""
+        return entry
+
+    # --- /GRAPH/* Microsoft 365 OAuth2 artefacts (issue #21 PR 3) ---
+    m = _RE_GRAPH.match(ident)
+    if m:
+        entry["category"]        = "graph"
+        entry["graph_tenant"]    = m.group(1)
+        entry["graph_client_id"] = m.group(2) or ""
         return entry
 
     # --- PSE / certificate PIN ---
@@ -2107,6 +2134,67 @@ def integrate_results(node, state, results: list):
     except Exception as _e:
         print(f"[!] SecStore: TMS pair failed on {node.sid} — "
               f"{type(_e).__name__}: {_e}")
+
+    # --- /SEC/BASIC/ + /GRAPH/ finding emission (issue #21 PR 3) ---
+    # Credit the SecStore primitive for recovering these on their
+    # own findings.  Passive-only: no probe fires from
+    # integrate_results — the /me validator is opt-in via the GUI
+    # ctx-menu route /api/node/<sid>/graph_token_verify.
+    try:
+        basic_entries = [e for e in results
+                         if e.get("category") == "basic"
+                         and e.get("password")]
+        if basic_entries:
+            from sapmap_findings import emit_finding
+            apps = sorted({e.get("basic_app_id") or "?"
+                           for e in basic_entries})
+            msg = (
+                f"{len(basic_entries)} HTTP basic-auth credential(s) "
+                f"recovered from ABAP SecStore — pairs with an RFC "
+                f"destination (SM59 type G/H) whose target the "
+                f"operator must identify out-of-band.  Apps: "
+                f"{', '.join(apps)}.")
+            emit_finding(
+                "MEDIUM", node.sid, msg,
+                ref="basic.credential_recovered",
+                attack_capability="creds.basic_credential",
+                meta={"basic_apps": apps,
+                      "n_entries": len(basic_entries)})
+            print(f"[+] SecStore: {node.sid}: {len(basic_entries)} "
+                  f"/SEC/BASIC/ credential(s) recovered — "
+                  f"apps: {apps}")
+    except Exception as _e:
+        print(f"[!] SecStore: basic finding emit failed on "
+              f"{node.sid} — {type(_e).__name__}: {_e}")
+
+    try:
+        graph_entries = [e for e in results
+                         if e.get("category") == "graph"
+                         and e.get("password")]
+        if graph_entries:
+            from sapmap_findings import emit_finding
+            tenants = sorted({e.get("graph_tenant") or "?"
+                              for e in graph_entries})
+            msg = (
+                f"{len(graph_entries)} Microsoft Graph OAuth2 "
+                f"token(s) recovered from ABAP SecStore — tenants: "
+                f"{', '.join(tenants)}.  Replay to graph.microsoft.com "
+                f"grants Graph API access as the SAP service account "
+                f"(mail / calendar / Teams / directory read).  Run "
+                f"the SecStore detail panel's 'Verify /GRAPH/ token' "
+                f"ctx-menu action to confirm the bearer still works.")
+            emit_finding(
+                "HIGH", node.sid, msg,
+                ref="graph.token_recovered",
+                attack_capability="creds.graph_token",
+                meta={"graph_tenants": tenants,
+                      "n_entries": len(graph_entries)})
+            print(f"[+] SecStore: {node.sid}: {len(graph_entries)} "
+                  f"/GRAPH/ OAuth2 token(s) recovered — "
+                  f"tenants: {tenants}")
+    except Exception as _e:
+        print(f"[!] SecStore: graph finding emit failed on "
+              f"{node.sid} — {type(_e).__name__}: {_e}")
 
     # --- SMTP outbound-mail credential finding (issue #21 PR 1) ---
     # SecStore SMTP entries are outbound-relay AUTH LOGIN passwords

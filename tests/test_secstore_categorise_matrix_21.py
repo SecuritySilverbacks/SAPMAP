@@ -146,12 +146,28 @@ CATEGORISER_MATRIX = [
     ("/WSP_SOAP_RUNTIME",
      "other",
      None),                          # becomes 'soap_consumer' in PR 4
+    # Issue #21 PR 3 — /SEC/BASIC/ + /GRAPH/ now categorised.
     ("/SEC/BASIC/MY_APP/USER1",
-     "other",
-     None),                          # becomes 'basic' in PR 3
+     "basic",
+     {"basic_app_id": "MY_APP", "basic_user_id": "USER1"}),
+    ("/SEC/BASIC/BARE_APP",
+     "basic",
+     {"basic_app_id": "BARE_APP", "basic_user_id": ""}),
     ("/GRAPH/contoso.onmicrosoft.com",
+     "graph",
+     {"graph_tenant": "contoso.onmicrosoft.com", "graph_client_id": ""}),
+    ("/GRAPH/contoso.onmicrosoft.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+     "graph",
+     {"graph_tenant": "contoso.onmicrosoft.com",
+      "graph_client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}),
+    # Negative regression — MY_SEC_BASIC_RELAY is custom and must
+    # NOT be stolen by the /SEC/BASIC/ regex.
+    ("MY_SEC_BASIC_RELAY",
      "other",
-     None),                          # becomes 'graph' in PR 3
+     None),
+    ("/SEC/OTHER/APP",   # /SEC/ prefix but not /SEC/BASIC/ — must stay other
+     "other",
+     None),
     ("/SMD/HMAC_SECRET",
      "other",
      None),                          # becomes 'hmac' in PR 5

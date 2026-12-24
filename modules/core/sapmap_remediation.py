@@ -585,6 +585,89 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.basic_credential": Remediation(
+        fix_summary=(
+            "Rotate the HTTP basic-auth password; constrain the paired "
+            "RFC destination to a service account with least-privilege "
+            "scope"
+        ),
+        fix_steps=[
+            "Identify the paired HTTP destination (SM59, type G or H) "
+            "whose SECSTORE ident SAPMAP matched — the /SEC/BASIC/<app> "
+            "key names the consumer framework.  Rotate the account's "
+            "password in the destination system.",
+            "Replace the stored secret via SM59 or the consumer's own "
+            "transaction (SOAMANAGER, SPRO, etc.).  SAPMAP has exposed "
+            "the credential to the engagement; any system that trusted "
+            "this account with the same password is at risk.",
+            "Restrict S_TABU_DIS for RSECTAB to the single DDIC / SAP* "
+            "operator account (same hardening as other creds.* Secure-"
+            "Store findings).",
+        ],
+        verification=[
+            "From a non-admin RFC user attempt RFC_READ_TABLE on "
+            "RSECTAB FILTER=\"IDENT LIKE '/SEC/BASIC/%'\" — expect "
+            "authorisation failure.",
+            "Hit the paired HTTP destination with the OLD password — "
+            "must fail with 401; retry with the NEW password — must "
+            "succeed.",
+        ],
+        refs=[
+            _note(1485029),
+            _attack("T1555"),
+            _attack("T1078"),
+        ],
+        requires_restart=False,
+        effort_minutes=60,
+        severity_if_delayed="HIGH",
+    ),
+
+    "creds.graph_token": Remediation(
+        fix_summary=(
+            "Revoke the OAuth2 bearer in Entra ID + rotate the SAP "
+            "service principal's client secret; add conditional-access "
+            "policies so recovered tokens can't be replayed from off-"
+            "tenant IPs"
+        ),
+        fix_steps=[
+            "In Entra ID admin centre → Enterprise Applications → the "
+            "SAP service principal → Sign-ins: revoke all active "
+            "sessions.  This invalidates the bearer SAPMAP recovered.",
+            "Rotate the client secret the SAP integration uses to "
+            "obtain fresh tokens: App Registrations → Certificates & "
+            "Secrets → New client secret.  Update the SAP-side config "
+            "(OA2C_CONFIG or the consumer's own transaction).",
+            "Add a Conditional Access policy that blocks interactive "
+            "sign-ins from off-tenant IP ranges for the service "
+            "account's directory role.  Prevents operator-side replay "
+            "even if the token is re-recovered.",
+            "Restrict S_TABU_DIS for RSECTAB (standard SecStore "
+            "hardening) and add an SM19 audit filter for successful "
+            "reads of RSECTAB rows matching ``/GRAPH/*``.",
+            "Review Entra ID audit logs for the 14 days preceding this "
+            "finding; look for /me / /users / /sites requests from "
+            "unfamiliar IPs tied to the service account.",
+        ],
+        verification=[
+            "Re-run SAPMAP's /me validator with the OLD token — must "
+            "return 401 Unauthorized.",
+            "Re-run Extract ABAP SecStore + SAPMAP /me validator with "
+            "the NEW token — principal should resolve.",
+            "In Entra ID sign-in logs, confirm the old bearer's "
+            "session shows a 'revoked' event at your rotation "
+            "timestamp.",
+        ],
+        refs=[
+            _note(1485029),
+            _attack("T1555"),
+            _attack("T1550.001"),
+            _attack("T1528"),
+        ],
+        requires_restart=False,
+        effort_minutes=90,
+        severity_if_delayed="HIGH",
+    ),
+
     "creds.pse_pin_secstore": Remediation(
         fix_summary=(
             "Rotate the STRUST PSE PIN, re-encrypt the PSE, and tighten "

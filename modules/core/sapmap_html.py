@@ -13540,8 +13540,8 @@ function showDetails(sid, opts) {
     ${(() => {
       const ss = n.secstore_entries || [];
       if (ss.length === 0) return '';
-      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#484f58',pse:'#484f58',oauth2_client:'#a371f7',other:'#484f58'};
-      const catLabels = {rfc:'RFC',db:'DB',cts:'CTS',smtp:'SMTP',hmac:'HMAC',pse:'PSE',oauth2_client:'OAuth',other:'?'};
+      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#484f58',pse:'#484f58',oauth2_client:'#a371f7',basic:'#58a6ff',graph:'#00a4ef',other:'#484f58'};
+      const catLabels = {rfc:'RFC',db:'DB',cts:'CTS',smtp:'SMTP',hmac:'HMAC',pse:'PSE',oauth2_client:'OAuth',basic:'BASIC',graph:'GRAPH',other:'?'};
       const oa2cProfiles = n.oauth2_profiles || [];
       const oa2cTests = n.oa2c_test_results || [];
       return '<div class="detail-section"><h4>&#128273; SecStore (' + ss.length + ' entries)</h4>' +
@@ -13605,6 +13605,50 @@ function showDetails(sid, opts) {
               + 'T1534 (internal spearphishing) / T1114 (email collection)'
               + '</span>';
           }
+          // Issue #21 PR 3 — /SEC/BASIC/ enrichment: show the paired
+          // consumer-framework app id + user_id so the operator can
+          // trace the credential back to its SM59 destination.
+          let basicExtra = '';
+          if (cat === 'basic') {
+            const appId = e.basic_app_id || '';
+            const userId = e.basic_user_id || '';
+            basicExtra += '<br><span style="color:#58a6ff;font-size:10px">'
+              + '&#128274; HTTP basic-auth &middot; app=' + escHtml(appId)
+              + (userId ? ' &middot; user=' + escHtml(userId) : '')
+              + '</span>';
+            basicExtra += '<br><span style="color:#8b949e;font-size:10px;font-style:italic">'
+              + 'Pair with an SM59 Type G/H destination to replay'
+              + '</span>';
+          }
+          // Issue #21 PR 3 — /GRAPH/ enrichment: Microsoft-cloud
+          // green cloud, tenant id subtitle, verdict from the opt-
+          // in /me validator when present.
+          let graphExtra = '';
+          if (cat === 'graph') {
+            const tenant = e.graph_tenant || '';
+            const client = e.graph_client_id || '';
+            graphExtra += '<br><span style="color:#00a4ef;font-size:10px">'
+              + '&#9729; Microsoft Graph OAuth2 &middot; tenant='
+              + escHtml(tenant)
+              + (client ? ' &middot; client=' + escHtml(client) : '')
+              + '</span>';
+            const gv = e.graph_verify_result || null;
+            if (gv) {
+              if (gv.valid) {
+                graphExtra += '<br><span style="color:#3fb950;font-size:10px">'
+                  + '&#10004; /me OK &mdash; '
+                  + escHtml(gv.principal && gv.principal.upn
+                    ? gv.principal.upn
+                    : (gv.principal && gv.principal.id || ''))
+                  + '</span>';
+              } else {
+                graphExtra += '<br><span style="color:#f85149;font-size:10px">'
+                  + '&#10008; /me failed &mdash; '
+                  + escHtml(gv.error || ('HTTP ' + gv.status))
+                  + '</span>';
+              }
+            }
+          }
           // Issue #21 PR 2 — PSE PIN enrichment: a /STRUST_PSE_PIN/
           // entry is a candidate PIN for SAPSYS.pse decryption.
           // Pre-PR-2 these rows were decrypted but never consumed;
@@ -13626,6 +13670,8 @@ function showDetails(sid, opts) {
             '<span class="detail-val" style="font-size:11px">' + escHtml(ident) +
             oa2cExtra +
             smtpExtra +
+            basicExtra +
+            graphExtra +
             pseExtra +
             '<br><span class="ss-masked" style="color:#8b949e">' + masked + '</span>' +
             '<span class="ss-plain" style="display:none;color:#3fb950">' + escHtml(pwd) + '</span>' +
