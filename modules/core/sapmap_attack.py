@@ -362,6 +362,17 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     "data.pse_export":           ["T1552.004", "T1145"],
     "creds.ssh_private_key":     ["T1552.004", "T1145"],
     "creds.oa2c_secrets":        ["T1555"],
+    # PSE PIN recovered from an ABAP SecStore /STRUST_PSE_PIN/ entry
+    # (issue #21 PR 2).  SAPMAP wires this into the extract-and-forge
+    # chain as a PIN candidate between cred_v2 and the SAPSYS fixed-
+    # guess default — the SecStore primitive is credited with its own
+    # finding when it's the PIN that actually unlocks SAPSYS.pse.
+    #   T1555         — Credentials from Password Stores
+    #   T1552.004     — Private Keys (the PSE's RSA/EC key the PIN
+    #                   unlocks)
+    #   T1606         — Forge Web Credentials (the downstream
+    #                   STRUSTSSO2 ticket the chain produces)
+    "creds.pse_pin_secstore":    ["T1555", "T1552.004", "T1606"],
     # SMTP outbound-relay credentials in the ABAP SecStore (issue #21
     # PR 1).  BC_SX_SMTP / /SMTP/<node> / /BC/XOAUTH2/<app> entries
     # hold the AUTH LOGIN passwords (or OAuth2 bearer tokens) that

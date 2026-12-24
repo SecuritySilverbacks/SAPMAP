@@ -585,6 +585,58 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.pse_pin_secstore": Remediation(
+        fix_summary=(
+            "Rotate the STRUST PSE PIN, re-encrypt the PSE, and tighten "
+            "RSECTAB access so the PIN can't be re-exfiltrated from the "
+            "ABAP secure store"
+        ),
+        fix_steps=[
+            "In transaction STRUST, change the PIN on every PSE the "
+            "SAPMAP finding named (SAPSYS, SSLS, ANONYM, etc.).  The "
+            "existing PIN is in operator hands; any STRUSTSSO2 ticket "
+            "or signed SOAP envelope the attacker forged with the old "
+            "PIN remains valid for its advertised VALIDITY window — "
+            "monitor the SSO2 receiver side for unexpected logon "
+            "events until the longest-outstanding ticket expires.",
+            "Re-encrypt the PSE on disk with the new PIN (STRUST → "
+            "right-click the PSE → Change password).  This updates "
+            "the on-disk SAPSYS.pse + the SecStore /STRUST_PSE_PIN/ "
+            "entry atomically.",
+            "If the operator extracted the full SAPSYS.pse file "
+            "(seen in SAPMAP as finding sapsys.pse.exported) the "
+            "private key material itself is compromised — the PIN "
+            "rotation above only stops NEW forgeries, it does NOT "
+            "invalidate the keys SAPMAP already has.  Reissue the "
+            "SAPSYS cert from CA (STRUST → Create / Replace) so the "
+            "old key becomes unusable.",
+            "Restrict S_TABU_DIS for RSECTAB to the single basis "
+            "operator / DDIC account (same hardening as "
+            "creds.abap_secstore).  Add an SM19 audit filter for "
+            "successful reads of RSECTAB and treat matches outside "
+            "basis activity as incidents.",
+        ],
+        verification=[
+            "Attempt STRUSTSSO2 logon with a ticket forged against "
+            "the OLD PIN+cert — must be rejected by the SSO2 receiver "
+            "with ``SSO2_TICKET_VERIFY_FAILED`` or equivalent.",
+            "Re-run Extract ABAP SecStore in SAPMAP against the fixed "
+            "node; the /STRUST_PSE_PIN/<x> entries must now show the "
+            "NEW PIN as plaintext.  Verify the old PIN no longer "
+            "decrypts a fresh PSE extract.",
+        ],
+        refs=[
+            _note(1485029),      # securing the secure store (parent)
+            _note(1322944),      # STRUST / SAPSYS PSE management
+            _attack("T1555"),
+            _attack("T1552.004"),
+            _attack("T1606"),
+        ],
+        requires_restart=False,
+        effort_minutes=120,
+        severity_if_delayed="CRITICAL",
+    ),
+
     "creds.smtp_outbound": Remediation(
         fix_summary=(
             "Rotate the SCOT outbound-mail password and (where "

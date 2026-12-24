@@ -1718,6 +1718,64 @@ def decrypt_cred_v2(cred_v2_bytes: bytes, sidadm_user: str,
 
 
 # ---------------------------------------------------------------------------
+# SecStore PSE-PIN harvest (issue #21 PR 2)
+# ---------------------------------------------------------------------------
+# ABAP SecStore (RSECTAB) stores PSE PINs under idents matching
+# ``/STRUST_PSE_PIN/<x>`` (e.g. ``/STRUST_PSE_PIN/SAPSSLS``,
+# ``/STRUST_PSE_PIN/ANONYM``, ``/STRUST_PSE_PIN/SAPSSLC``).  The
+# SAPMAP categoriser (modules/data_extraction/sapmap_secstore.py
+# :1879) stamps these as ``category='pse'`` but, pre-issue-21 PR 2,
+# NO consumer ever read them — the ticket-forgery chain in
+# ``extract_and_forge_ticket`` built a PIN candidate list from
+# cred_v2 / SAPSYS default / SID / sidadm user but skipped the
+# SecStore primitive entirely.
+#
+# This helper surfaces the recovered SecStore PINs so the forge
+# chain can insert them into its candidate list between the
+# cred_v2 PIN (strong evidence) and the SAPSYS default (fixed
+# guess).  Pure state read — no network / crypto I/O.
+
+def secstore_pse_pins(node) -> list:
+    """Return PIN candidates recovered from ABAP SecStore entries.
+
+    Scans ``node.secstore_entries`` for rows where
+    ``category == 'pse'`` and ``password`` is a non-empty string,
+    returning a list of ``(pin, reason)`` tuples suitable for
+    appending to the ``extract_and_forge_ticket`` candidate list.
+
+    The reason string names the source ident so the audit trail
+    (``_step("secstore_pse", ...)``) can identify which specific
+    ``/STRUST_PSE_PIN/<x>`` entry unlocked the PSE on success.
+
+    Args:
+        node: An SAPNode whose ``.secstore_entries`` list has been
+              populated by a prior ``extract abap secstore`` run.
+
+    Returns:
+        List of ``(pin_str, reason_str)`` tuples.  Empty list when
+        the node has no pse-category entries or secstore_entries
+        attribute is missing / None.
+    """
+    pins: list = []
+    entries = getattr(node, "secstore_entries", None) or []
+    seen: set = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        if e.get("category") != "pse":
+            continue
+        pin = e.get("password") or ""
+        if not pin or pin in seen:
+            continue
+        # Prefer ident_clean (MANDT prefix stripped by categorise_entry)
+        # but fall back to raw ident so pre-PR-0 state files still work.
+        ident = e.get("ident_clean") or e.get("ident") or "?"
+        seen.add(pin)
+        pins.append((pin, f"SecStore {ident}"))
+    return pins
+
+
+# ---------------------------------------------------------------------------
 # Test helpers — cred_v2 blob builder (encrypt direction)
 # ---------------------------------------------------------------------------
 # In the main module so tests import them without duplicating the
