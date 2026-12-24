@@ -13583,10 +13583,33 @@ function showDetails(sid, opts) {
               }
             }
           }
+          // Issue #21 PR 1 — SMTP enrichment: show SCOT node id +
+          // credential kind (AUTH LOGIN vs OAuth2 bearer) so the
+          // operator knows at a glance what to replay off-line.
+          // The ATT&CK footer T1534 / T1114 flags the outbound-mail-
+          // abuse capability the recovered creds unlock.  No ctx-menu
+          // action is added — the item ships defensive-only per
+          // issue text ("mostly defensive info").
+          let smtpExtra = '';
+          if (cat === 'smtp') {
+            const nodeId = e.smtp_node_id || '';
+            const kind = e.smtp_is_oauth
+              ? 'OAuth2 bearer token'
+              : 'AUTH LOGIN password';
+            smtpExtra += '<br><span style="color:#bc8cff;font-size:10px">'
+              + '&#9993; ' + escHtml(kind)
+              + (nodeId ? ' &middot; node=' + escHtml(nodeId) : '')
+              + '</span>';
+            smtpExtra += '<br><span style="color:#f1c40f;font-size:10px">'
+              + 'Exposed outbound-mail creds &mdash; '
+              + 'T1534 (internal spearphishing) / T1114 (email collection)'
+              + '</span>';
+          }
           return '<div class="detail-row ss-reveal" style="cursor:pointer">' +
             '<span class="detail-key" style="color:' + col + ';min-width:50px">' + lbl + '</span>' +
             '<span class="detail-val" style="font-size:11px">' + escHtml(ident) +
             oa2cExtra +
+            smtpExtra +
             '<br><span class="ss-masked" style="color:#8b949e">' + masked + '</span>' +
             '<span class="ss-plain" style="display:none;color:#3fb950">' + escHtml(pwd) + '</span>' +
             '</span></div>';

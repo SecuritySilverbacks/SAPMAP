@@ -1948,6 +1948,44 @@ def _secstore_section(state: SAPMAPState) -> list:
                 f"| {sid} | `{_esc(e.get('ident', '?'))}` | "
                 f"{_esc(e.get('category', '?'))} | {status} |")
         out.append("")
+
+        # SMTP outbound-relay credentials sub-section (issue #21 PR 1).
+        # SecStore SMTP entries are high-sensitivity on their own right:
+        # anyone who holds them can relay mail from inside the corporate
+        # perimeter (T1534 Internal Spearphishing) and often read mail
+        # for the service account (T1114 Email Collection).  Break them
+        # out of the generic SecStore table so engagement reports flag
+        # the capability instead of burying one `smtp`-category row in a
+        # table of 50 /RFC/ entries.
+        smtp_rows = [(sid, e) for sid, e in abap_rows
+                     if e.get("category") == "smtp"
+                     and e.get("password")]
+        if smtp_rows:
+            out.append(
+                f"#### SMTP outbound-mail credentials — "
+                f"{len(smtp_rows)} entries")
+            out.append("")
+            out.append(
+                "Decrypted ABAP SecStore entries for outbound-mail "
+                "relays.  An attacker holding these can relay signed-"
+                "from-the-inside phishing (MITRE ATT&CK T1534) and "
+                "typically also read inbox contents for the service "
+                "account (T1114).  No AUTH LOGIN probe was fired — "
+                "SAPMAP never touches third-party mail providers "
+                "(O365 Smart Lockout, SIEM alerts).  Verify out-of-"
+                "band if credential-reuse is in scope.")
+            out.append("")
+            out.append("| SID | SCOT node | Ident | Kind |")
+            out.append("| --- | --- | --- | --- |")
+            for sid, e in smtp_rows:
+                node_id = e.get("smtp_node_id") or "—"
+                kind = ("OAuth2 bearer"
+                        if e.get("smtp_is_oauth")
+                        else "AUTH LOGIN password")
+                out.append(
+                    f"| {sid} | `{_esc(node_id)}` | "
+                    f"`{_esc(e.get('ident', '?'))}` | {kind} |")
+            out.append("")
     if java_rows:
         out.append(f"### Java SecStoreFS — {len(java_rows)} entries")
         out.append("")
@@ -4636,6 +4674,48 @@ def _html_secstore_section(state: SAPMAPState) -> str:
                      f'<th>Category</th><th>Status</th>'
                      f'</tr></thead><tbody>' + "".join(abap_rows)
                      + '</tbody></table>')
+
+        # Issue #21 PR 1 — SMTP outbound-relay sub-section.
+        # Mirrors the Markdown report's smtp_rows block: break
+        # SMTP creds out of the generic SecStore table so engagement
+        # reports flag T1534 / T1114 exposure prominently.
+        smtp_rows_html = []
+        for sid, n in sorted(state.nodes.items()):
+            for e in (n.secstore_entries or []):
+                if not isinstance(e, dict):
+                    continue
+                if e.get("category") != "smtp" or not e.get("password"):
+                    continue
+                node_id = e.get("smtp_node_id") or "—"
+                kind_html = ('<span class="badge badge-mid">OAuth2 bearer</span>'
+                             if e.get("smtp_is_oauth")
+                             else '<span class="badge badge-bad">AUTH LOGIN</span>')
+                smtp_rows_html.append(
+                    f'<tr>'
+                    f'<td class="mono"><b>{_hesc(sid)}</b></td>'
+                    f'<td class="mono">{_hesc(node_id)}</td>'
+                    f'<td class="mono">{_hesc(e.get("ident", "?"))}</td>'
+                    f'<td>{kind_html}</td>'
+                    f'</tr>')
+        if smtp_rows_html:
+            parts.append(
+                f'<h3 style="margin:14px 0 6px;font-size:13px">'
+                f'SMTP outbound-mail credentials — '
+                f'{len(smtp_rows_html)} entries</h3>'
+                f'<p style="font-size:12px;color:#6b7280;margin:0 0 6px">'
+                f'Decrypted ABAP SecStore entries for outbound-mail '
+                f'relays.  An attacker holding these can relay signed-'
+                f'from-the-inside phishing (MITRE ATT&amp;CK T1534) '
+                f'and typically also read inbox contents for the '
+                f'service account (T1114).  No AUTH LOGIN probe was '
+                f'fired — SAPMAP never touches third-party mail '
+                f'providers (O365 Smart Lockout, SIEM alerts).'
+                f'</p>'
+                f'<table class="grid" style="font-size:12px">'
+                f'<thead><tr><th>SID</th><th>SCOT node</th>'
+                f'<th>Ident</th><th>Kind</th>'
+                f'</tr></thead><tbody>' + "".join(smtp_rows_html)
+                + '</tbody></table>')
     if java_rows:
         parts.append(f'<h3 style="margin:14px 0 6px;font-size:13px">'
                      f'Java SecStoreFS — {len(java_rows)} entries</h3>'

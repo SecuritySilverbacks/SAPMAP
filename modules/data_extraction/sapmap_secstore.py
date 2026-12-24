@@ -1800,6 +1800,22 @@ _RE_HMAC = re.compile(r"^/HMAC_INDEP/")
 # with hyphens stripped, NN is a sequence number for rotated secrets.
 _RE_OA2C_CS = re.compile(
     r"^/OA2C/CS_([0-9A-Fa-f]{32})_(\d+)\s*$")
+# Issue #21 PR 1 — SMTP outbound-relay passwords.
+#   BC_SX_SMTP            — single-node default SCOT SMTP password
+#   BC_SX_SMTP_<node_id>  — per-node SCOT SMTP password (multi-relay)
+#   /SMTP/<node_id>       — alternate ident shape for the same creds
+#   /SAPSMTP/<...>        — kernel SMTP test-user slot
+#   /BC/XOAUTH2/<app>/... — OAuth2 refresh tokens for O365/Gmail mail
+#                           (previously fell through to 'other' — the
+#                           modern replacement for AUTH LOGIN creds)
+# Anchored regex replaces the pre-PR-1 `'SMTP' in ident.upper()`
+# substring match, which would false-positively claim operator-named
+# idents like MY_RFC_SMTP_BRIDGE or any custom Z-ident with "SMTP" in
+# the name.  Group 1 captures the optional SCOT node id so the GUI
+# panel + report can show which relay the password belongs to.
+_RE_SMTP = re.compile(
+    r"^(?:BC_SX_SMTP|/SMTP|/BC/XOAUTH2|/SAPSMTP)(?:[_/](?P<node>[^/\s]+))?"
+)
 
 
 def categorise_entry(entry: dict) -> dict:
@@ -1857,9 +1873,16 @@ def categorise_entry(entry: dict) -> dict:
         entry["category"] = "cts"
         return entry
 
-    # --- SMTP ---
-    if "SMTP" in ident.upper():
-        entry["category"] = "smtp"
+    # --- SMTP (issue #21 PR 1: tightened from substring match) ---
+    m = _RE_SMTP.match(ident)
+    if m:
+        entry["category"]      = "smtp"
+        entry["smtp_node_id"]  = m.group("node") or ""
+        # Flag OAuth2 mail secrets so the report/panel can show the
+        # correct ATT&CK sub-technique (bearer token vs AUTH LOGIN
+        # creds) and operators don't try AUTH LOGIN against an
+        # /BC/XOAUTH2/ entry.
+        entry["smtp_is_oauth"] = ident.startswith("/BC/XOAUTH2")
         return entry
 
     # --- HMAC ---
@@ -2083,6 +2106,55 @@ def integrate_results(node, state, results: list):
                               f"{type(_pe).__name__}: {_pe!s}")
     except Exception as _e:
         print(f"[!] SecStore: TMS pair failed on {node.sid} — "
+              f"{type(_e).__name__}: {_e}")
+
+    # --- SMTP outbound-mail credential finding (issue #21 PR 1) ---
+    # SecStore SMTP entries are outbound-relay AUTH LOGIN passwords
+    # (or /BC/XOAUTH2/* bearer tokens) used by the ABAP kernel to
+    # send transactional mail.  Before this PR they were stamped
+    # category='smtp' and left on the node for the operator to find
+    # by eye — no dedicated finding, no ATT&CK tag, no report
+    # section.  Emit a MEDIUM finding so the engagement report flags
+    # the exposure and the credentials surface alongside other
+    # creds.* findings.
+    #
+    # NO probe here by design: the issue text pins SMTP as
+    # "mostly defensive info"; an outbound AUTH LOGIN probe against
+    # O365 / Google Workspace / Exchange is a classic IR trigger
+    # (Smart Lockout, SIEM alerts), and the plaintext is already in
+    # hand if the operator wants to reuse it manually.
+    try:
+        smtp_entries = [e for e in results
+                        if e.get("category") == "smtp"
+                        and e.get("password")]
+        if smtp_entries:
+            from sapmap_findings import emit_finding
+            nodes_seen = sorted({
+                e.get("smtp_node_id") or "<default>"
+                for e in smtp_entries
+            })
+            n_oauth = sum(1 for e in smtp_entries if e.get("smtp_is_oauth"))
+            n_login = len(smtp_entries) - n_oauth
+            msg = (
+                f"{len(smtp_entries)} SMTP credential(s) decrypted from "
+                f"ABAP SecStore — exposes outbound-mail abuse "
+                f"capability (internal spearphishing, data exfil via "
+                f"email).  Nodes: {', '.join(nodes_seen)}.  "
+                f"{n_login} AUTH-LOGIN password(s) + {n_oauth} "
+                f"OAuth2 bearer token(s).")
+            emit_finding(
+                "MEDIUM", node.sid, msg,
+                ref="smtp.credential_recovered",
+                attack_capability="creds.smtp_outbound",
+                meta={"smtp_nodes": nodes_seen,
+                      "n_auth_login": n_login,
+                      "n_oauth2":     n_oauth},
+            )
+            print(f"[+] SecStore: {node.sid}: {len(smtp_entries)} "
+                  f"SMTP credential(s) decrypted — outbound-mail "
+                  f"abuse surface")
+    except Exception as _e:
+        print(f"[!] SecStore: SMTP finding emit failed on {node.sid} — "
               f"{type(_e).__name__}: {_e}")
 
 

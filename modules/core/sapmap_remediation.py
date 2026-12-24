@@ -585,6 +585,59 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.smtp_outbound": Remediation(
+        fix_summary=(
+            "Rotate the SCOT outbound-mail password and (where "
+            "applicable) revoke the OAuth2 refresh token; harden SCOT "
+            "access so a repeat extract is harder"
+        ),
+        fix_steps=[
+            "Identify every SCOT node that SAPMAP's SMTP sub-section "
+            "flagged.  For AUTH-LOGIN entries, rotate the password on "
+            "the remote mail relay (O365 / Google Workspace / Exchange "
+            "/ internal Postfix) AND in SCOT transaction (Utilities → "
+            "Change password on the SMTP node).",
+            "For /BC/XOAUTH2/* bearer tokens (O365 / Gmail mail "
+            "integrations), revoke the service account's refresh "
+            "tokens in the identity provider (Entra ID → Enterprise "
+            "Applications → Sign-ins, revoke session; Google Admin → "
+            "Users → Security → Sign out of all sessions).  Re-issue "
+            "fresh tokens via the SOAMANAGER / SCOT reconnect flow.",
+            "Restrict S_TABU_DIS for RSECTAB and S_BTCH_JOB "
+            "authorisations to the single DDIC / SAP* operator "
+            "account — these are the only two primitives SAPMAP uses "
+            "to extract SMTP passwords.",
+            "Add a SM19 audit filter for successful RFC_READ_TABLE on "
+            "RSECTAB (same filter the OA2C / SecStore guidance in "
+            "SAP Note 1485029 recommends).  Treat any match outside "
+            "basis-team activity as an incident.",
+            "Review SCOT send-logs and the mail-relay provider's "
+            "audit log for the 14 days preceding this finding; look "
+            "for unusual recipients, high-volume sends, or messages "
+            "originating outside normal SAP batch windows.",
+        ],
+        verification=[
+            "From a non-admin RFC user attempt RFC_READ_TABLE on "
+            "RSECTAB FILTER=\"IDENT LIKE 'BC_SX_SMTP%'\" — expect "
+            "authorisation failure (not just empty result).",
+            "Send a test mail via SO01 / BCS_EXAMPLE_7 (or the "
+            "existing business process) on the rotated SCOT node; "
+            "delivery must still succeed with the new secret.",
+            "Attempt SMTP AUTH LOGIN against the relay using the OLD "
+            "password — must fail with 535 Auth Failed.",
+        ],
+        refs=[
+            _note(1485029),     # securing the secure store (parent note)
+            _note(455140),      # SCOT configuration + AUTH LOGIN
+            _attack("T1555"),
+            _attack("T1114"),
+            _attack("T1534"),
+        ],
+        requires_restart=False,
+        effort_minutes=90,
+        severity_if_delayed="HIGH",
+    ),
+
     "creds.abap_secstore": Remediation(
         fix_summary=(
             "Rotate every credential SAPMAP extracted from RSECTAB; "
