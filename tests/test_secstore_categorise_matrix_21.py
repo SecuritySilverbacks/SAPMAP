@@ -1,0 +1,219 @@
+"""Categoriser matrix pin for issue #21 close-out.
+
+``modules/data_extraction/sapmap_secstore.py:categorise_entry`` is an
+ORDERED cascade of regex / substring checks (RFC → DBCON → CTS →
+SMTP → HMAC → OAuth2 → PSE → ``other``).  Issue #21's remaining
+items each add a new category rule (SMTP tightening, PSE PIN wiring,
+BASIC/GRAPH, SOAP RUNTIME, broadened HMAC).  Any new regex placed
+above an existing branch can silently steal matches from that branch
+— the GUI badge and downstream consumer would just quietly route to
+the wrong code path.
+
+This matrix pins every (ident, expected_category, expected_fields)
+tuple we care about across ALL eight current categories plus
+near-miss negatives.  Later PRs (#22+ of this stack) EXTEND the
+matrix — they never silently loosen it.  If a new regex flips an
+existing case, the test fails at CI before the merge lands.
+
+Shape of each row: (ident, expected_category, expected_extras).
+``expected_extras`` is a dict of sub-fields the categoriser must
+stamp alongside ``category`` (e.g. ``dest_name`` for rfc entries,
+``client_uuid`` for oauth2_client).  Pass ``None`` when the row has
+no extras to assert.
+
+Add rows for new categories as issue #21 PRs land — do not weaken
+existing rows unless the semantics genuinely change.
+"""
+from __future__ import annotations
+
+import pytest
+
+from sapmap_secstore import categorise_entry
+
+
+CATEGORISER_MATRIX = [
+    # -- RFC (with user @ SID) ---------------------------------------
+    ("/RFC/BACKUP@PRD",
+     "rfc",
+     {"rfc_user": "BACKUP", "target_sid": "PRD", "rfc_client": ""}),
+    ("/RFC/BACKUP@PRDCLNT100",
+     "rfc",
+     {"rfc_user": "BACKUP", "target_sid": "PRD", "rfc_client": "100"}),
+    ("/RFC/MY_USER@A4HCLNT001",
+     "rfc",
+     {"rfc_user": "MY_USER", "target_sid": "A4H", "rfc_client": "001"}),
+
+    # -- RFC (bare destination, no user@SID) -------------------------
+    ("/RFC/MY_CUSTOM_DEST",
+     "rfc",
+     {"dest_name": "MY_CUSTOM_DEST", "rfc_user": "", "target_sid": ""}),
+    ("/RFC/PRD",
+     "rfc",
+     {"dest_name": "PRD", "target_sid": "PRD"}),
+
+    # -- DBCON -------------------------------------------------------
+    ("/DBCON/HANA_PRD",
+     "db",
+     None),
+    ("/DBCON/SYBASE_SM",
+     "db",
+     None),
+
+    # -- CTS ---------------------------------------------------------
+    ("/CTS/TMSADM@DEVCLNT000",
+     "cts",
+     None),
+    ("/CTS/PROFILE",
+     "cts",
+     None),
+
+    # -- SMTP (substring match — pre-issue-21 shape) -----------------
+    # TODO(issue #21 PR 1): the substring match becomes a tightened
+    # _RE_SMTP regex.  When that lands, add BC_SX_SMTP /
+    # BC_SX_SMTP_<node> / /SMTP/<node> / /BC/XOAUTH2/<app>/<key>
+    # positive rows + the MY_RFC_SMTP_BRIDGE negative-regression row.
+    # Current loose matcher still claims them all, so pin the status
+    # quo to catch any *silent* change in behavior from an unrelated
+    # PR between now and PR 1's landing.
+    ("BC_SX_SMTP",
+     "smtp",
+     None),
+    ("100 BC_SX_SMTP",
+     "smtp",
+     {"mandt": "100"}),
+
+    # -- HMAC (narrow pre-issue-21 regex) ----------------------------
+    # TODO(issue #21 PR 5): _RE_HMAC broadens to catch /SMD/HMAC_*,
+    # /SIGNALL/HMAC_*, /ZSEC/HMAC_*, /[A-Z]+/HMAC_*.  Pre-PR 5 only
+    # /HMAC_INDEP/ matches; the others fall to 'other'.  When PR 5
+    # lands, flip the three 'other' rows below to 'hmac' + add
+    # namespace extras.
+    ("/HMAC_INDEP/MY_KEY",
+     "hmac",
+     None),
+
+    # -- OAuth2 client secret (OA2C_CS) ------------------------------
+    ("/OA2C/CS_abcdef0123456789abcdef0123456789_01",
+     "oauth2_client",
+     {"client_uuid": "abcdef0123456789abcdef0123456789",
+      "secret_seq": "01"}),
+    ("/OA2C/CS_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF_42",
+     "oauth2_client",
+     {"client_uuid": "ffffffffffffffffffffffffffffffff",
+      "secret_seq": "42"}),
+
+    # -- PSE / STRUST PIN -------------------------------------------
+    ("/STRUST_PSE_PIN/SAPSSLS",
+     "pse",
+     None),
+    ("/STRUST_PSE_PIN/ANONYM",
+     "pse",
+     None),
+
+    # -- MANDT-prefixed idents (client-scoped) ----------------------
+    ("100 /RFC/USER@PRD",
+     "rfc",
+     {"mandt": "100", "rfc_user": "USER", "target_sid": "PRD"}),
+    ("000 /DBCON/HANA_SYSTEM",
+     "db",
+     {"mandt": "000"}),
+    ("___ /CTS/PROFILE",
+     "cts",
+     {"mandt": ""}),   # cross-client prefix '___' strips to empty
+
+    # -- 'other' catchalls — anchor the Tier 2/3 open items ----------
+    # These MUST stay in 'other' until the matching issue #21 PR
+    # lands.  Flipping them to a new category on an earlier PR is
+    # how a silent categoriser-cascade regression would present —
+    # the matrix fails loudly instead of letting it ship.
+    ("/SOAP RUNTIME/MY_PROXY/LP_DEFAULT",
+     "other",
+     None),                          # becomes 'soap_consumer' in PR 4
+    ("/WSP_SOAP_RUNTIME",
+     "other",
+     None),                          # becomes 'soap_consumer' in PR 4
+    ("/SEC/BASIC/MY_APP/USER1",
+     "other",
+     None),                          # becomes 'basic' in PR 3
+    ("/GRAPH/contoso.onmicrosoft.com",
+     "other",
+     None),                          # becomes 'graph' in PR 3
+    ("/SMD/HMAC_SECRET",
+     "other",
+     None),                          # becomes 'hmac' in PR 5
+    ("/ZSEC/HMAC_CUSTOM",
+     "other",
+     None),                          # becomes 'hmac' in PR 5
+
+    # -- hard negatives (must ALWAYS be 'other') ---------------------
+    ("/IDOC/MY_CHANNEL",
+     "other",
+     None),
+    ("/WHATEVER/NEW_NAMESPACE",
+     "other",
+     None),
+    ("",
+     "other",
+     None),
+]
+
+
+@pytest.mark.parametrize("ident, expected_category, expected_extras",
+                         CATEGORISER_MATRIX,
+                         ids=lambda v: str(v)[:60])
+def test_categorise_entry_matrix(ident, expected_category, expected_extras):
+    """Pins a wide matrix of real-world SecStore idents to their
+    categoriser verdicts so later PRs cannot silently steal matches
+    across the ordered cascade in ``categorise_entry``."""
+    entry = {"ident": ident, "password": "redacted"}
+    out = categorise_entry(entry)
+
+    assert out["category"] == expected_category, (
+        f"ident {ident!r} categorised as {out['category']!r}, "
+        f"expected {expected_category!r}; the categoriser cascade "
+        f"may have silently reclaimed this ident — re-check regex "
+        f"ordering in modules/data_extraction/sapmap_secstore.py:1805")
+
+    if expected_extras:
+        for key, value in expected_extras.items():
+            assert out.get(key) == value, (
+                f"ident {ident!r} extras mismatch on {key!r}: "
+                f"got {out.get(key)!r}, expected {value!r}")
+
+
+def test_categorise_entry_stamps_mandt_and_ident_clean():
+    """categorise_entry must always stamp both 'mandt' and
+    'ident_clean' — downstream consumers (rfc pairing, oa2c lookup)
+    read these without re-parsing the raw ident."""
+    out = categorise_entry({"ident": "100 /RFC/USER@PRD"})
+    assert out["mandt"] == "100"
+    assert out["ident_clean"] == "/RFC/USER@PRD"
+
+    out = categorise_entry({"ident": "/DBCON/HANA_SYSTEM"})
+    assert out["mandt"] == ""
+    assert out["ident_clean"] == "/DBCON/HANA_SYSTEM"
+
+
+def test_categorise_entry_returns_entry_in_place():
+    """The categoriser mutates the entry dict and returns it for
+    call-chaining. Both references point to the same object."""
+    entry = {"ident": "/DBCON/MY_DB"}
+    out = categorise_entry(entry)
+    assert out is entry
+    assert entry["category"] == "db"
+
+
+def test_categorise_entry_empty_dict_does_not_raise():
+    """A missing 'ident' key defaults to '' and categorises as
+    'other' — the categoriser never throws on malformed input."""
+    out = categorise_entry({})
+    assert out["category"] == "other"
+
+
+def test_categorise_entry_catchall_always_wins_when_no_regex_hits():
+    """A genuinely unknown ident must land in 'other' (not in an
+    earlier category by false-positive).  Pin for the catchall at
+    line ~1883 — if a future regex is too greedy and claims this
+    unregistered-shape ident, the test fails."""
+    out = categorise_entry({"ident": "/BRAND_NEW/WEIRD_SHAPE/12345"})
+    assert out["category"] == "other"
