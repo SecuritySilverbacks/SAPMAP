@@ -4385,6 +4385,13 @@ WRITE_ROUTES = frozenset({
     # same observability profile as any other probe that reaches
     # out to a third-party service.
     "/api/node/<sid>/graph_token_verify",
+    # Issue #21 PR 4 — opt-in outbound SOAP consumer-endpoint probe.
+    # WRITE_ROUTES because the GET <url>?wsdl + optional Basic
+    # auth-confirm open sockets to hosts named by the decrypted
+    # SecStore; the WSDL fetch alone is a scope-respect concern
+    # (external partner endpoint) and the Basic-confirm sends the
+    # extracted credential.
+    "/api/node/<sid>/soap_consumer_probe",
     # TCP/IP destination creation (writes to RFCDES)
     "/api/node/<sid>/create_tcpip_dest",
     # Cleanup was in WRITE_ROUTES through PR A0/A1.  PR C (issue #310
@@ -12903,6 +12910,82 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
         _bg(f"{sid}:graph_verify_{idx}",
             "Verify /GRAPH/ token via /me", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/soap_consumer_probe", method="POST")
+    def node_soap_consumer_probe(sid):
+        """Issue #21 PR 4 — opt-in outbound reachability + Basic-auth
+        confirm probe for a recovered /SOAP RUNTIME/ consumer-proxy
+        credential.
+
+        Body: ``{"entry_index": int, "url": str, "user": str?,
+                 "password": str?}`` — operator supplies the URL
+        (typically pasted from the SOAMANAGER UI; SAPMAP does not
+        auto-derive it in this slice because LCRT_WS_PROP /
+        SRT_LPORT_TAB lookups aren't wired here).
+
+        Fires ONE GET ``<url>?wsdl`` and, on 401 Basic challenge
+        with creds supplied, ONE Basic-auth GET on the base URL.
+        NEVER POSTs a ``<soap:Envelope>``.  Pre-socket blocklist
+        refuses localhost / 127.0.0.1 / ::1 / the SAPMAP node's
+        own ip/hostname.
+        """
+        response.content_type = "application/json"
+        data = request.json or {}
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        try:
+            idx = int(data.get("entry_index", -1))
+        except (TypeError, ValueError):
+            return json.dumps({"error": "entry_index must be an int"})
+        url = (data.get("url") or "").strip()
+        if not url:
+            return json.dumps({
+                "error": "url required (operator-supplied — SAPMAP "
+                         "does not auto-derive the WS endpoint in "
+                         "this slice)"})
+        if not url.startswith(("http://", "https://")):
+            return json.dumps({
+                "error": "url must be http:// or https://"})
+
+        entries = getattr(node, "secstore_entries", None) or []
+        if idx < 0 or idx >= len(entries):
+            return json.dumps({"error": "entry_index out of range"})
+        entry = entries[idx]
+        if entry.get("category") != "soap_consumer":
+            return json.dumps({
+                "error": f"entry {idx} is category "
+                         f"{entry.get('category')!r}, not "
+                         f"'soap_consumer'"})
+
+        from sap_soap_consumer_probe import (
+            probe_endpoint, _is_self_or_localhost,
+        )
+        if _is_self_or_localhost(url, node):
+            return json.dumps({
+                "error": f"blocklist: {url!r} resolves to the SAPMAP "
+                         f"node's own host or a loopback — probe "
+                         f"refused to prevent self-DoS / tunnel loop"})
+
+        user = str(data.get("user") or "")
+        password = str(data.get("password") or entry.get("password") or "")
+
+        def _run():
+            r = probe_endpoint(url, user, password)
+            print(f"[{'+'if r['probe_result'].startswith('reachable_') or r['probe_result'].startswith('cred') else '-'}] "
+                  f"{sid}: SOAP probe {url!r}: "
+                  f"{r['probe_result']} (status={r['http_status']} "
+                  f"auth={r['auth_scheme']!r})")
+            entry["soap_probe_result"] = r
+            try:
+                api.state.save_async()
+            except Exception:
+                pass
+
+        _bg(f"{sid}:soap_probe_{idx}",
+            "Probe SOAP consumer endpoint", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/propagate_ticket", method="POST")

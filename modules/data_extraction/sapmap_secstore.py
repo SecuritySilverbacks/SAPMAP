@@ -1800,6 +1800,17 @@ _RE_HMAC = re.compile(r"^/HMAC_INDEP/")
 # with hyphens stripped, NN is a sequence number for rotated secrets.
 _RE_OA2C_CS = re.compile(
     r"^/OA2C/CS_([0-9A-Fa-f]{32})_(\d+)\s*$")
+# Issue #21 PR 4 — /SOAP RUNTIME/ consumer-proxy credentials.
+# Three sibling namespaces across SOA Manager versions:
+#   /SOAP RUNTIME/<proxy>(/<logical_port>)
+#   /WSP_<proxy>
+#   /SRT/<proxy>
+# All stamp category='soap_consumer' + proxy_name + logical_port.
+# NEVER categorises /SOAPUI/ or arbitrary Z-namespaces containing
+# 'soap' — the regex is anchored on the canonical prefixes.
+_RE_SOAP_RUNTIME = re.compile(
+    r"^(?:/SOAP RUNTIME/|/WSP_|/SRT/)([^/]+)(?:/([^/]+))?"
+)
 # Issue #21 PR 3 — /SEC/BASIC/ HTTP basic-auth credential pairs and
 # /GRAPH/ Microsoft Graph OAuth2 bearer+refresh tokens.  Both
 # previously fell through to category='other' with no parsed fields.
@@ -1907,6 +1918,14 @@ def categorise_entry(entry: dict) -> dict:
         entry["category"]    = "oauth2_client"
         entry["client_uuid"] = m.group(1).lower()
         entry["secret_seq"]  = m.group(2)
+        return entry
+
+    # --- /SOAP RUNTIME/ consumer-proxy credentials (issue #21 PR 4) ---
+    m = _RE_SOAP_RUNTIME.match(ident)
+    if m:
+        entry["category"]             = "soap_consumer"
+        entry["soap_proxy_name"]      = m.group(1) or ""
+        entry["soap_logical_port"]    = m.group(2) or ""
         return entry
 
     # --- /SEC/BASIC/* HTTP basic-auth credential pairs (issue #21 PR 3) ---
@@ -2134,6 +2153,43 @@ def integrate_results(node, state, results: list):
     except Exception as _e:
         print(f"[!] SecStore: TMS pair failed on {node.sid} — "
               f"{type(_e).__name__}: {_e}")
+
+    # --- /SOAP RUNTIME/ finding emission (issue #21 PR 4) ---
+    # Passive finding only — the outbound WSDL/auth probe is opt-in
+    # via the GUI ctx-menu action (POST /api/node/<sid>/soap_consumer_probe)
+    # because it opens outbound sockets to hosts named by the
+    # decrypted SecStore and the operator needs to consent per
+    # engagement scope.
+    try:
+        soap_entries = [e for e in results
+                        if e.get("category") == "soap_consumer"
+                        and e.get("password")]
+        if soap_entries:
+            from sapmap_findings import emit_finding
+            proxies = sorted({e.get("soap_proxy_name") or "?"
+                              for e in soap_entries})
+            msg = (
+                f"{len(soap_entries)} SOAP consumer-proxy "
+                f"credential(s) recovered from ABAP SecStore — "
+                f"proxies: {', '.join(proxies[:6])}"
+                f"{' + ' + str(len(proxies)-6) + ' more' if len(proxies) > 6 else ''}.  "
+                f"These are the passwords the ABAP kernel uses to "
+                f"call OUT to external WS endpoints via "
+                f"SOAMANAGER-registered consumer proxies.  Run the "
+                f"'Probe SOAP consumer endpoints' ctx-menu action "
+                f"to confirm reachability + auth.")
+            emit_finding(
+                "MEDIUM", node.sid, msg,
+                ref="soap_consumer.credential_recovered",
+                attack_capability="creds.soap_consumer",
+                meta={"soap_proxies": proxies,
+                      "n_entries": len(soap_entries)})
+            print(f"[+] SecStore: {node.sid}: {len(soap_entries)} "
+                  f"SOAP consumer credential(s) — "
+                  f"proxies: {proxies[:5]}")
+    except Exception as _e:
+        print(f"[!] SecStore: soap finding emit failed on "
+              f"{node.sid} — {type(_e).__name__}: {_e}")
 
     # --- /SEC/BASIC/ + /GRAPH/ finding emission (issue #21 PR 3) ---
     # Credit the SecStore primitive for recovering these on their

@@ -585,6 +585,51 @@ CATALOG: Dict[str, Remediation] = {
         severity_if_delayed="CRITICAL",
     ),
 
+    "creds.soap_consumer": Remediation(
+        fix_summary=(
+            "Rotate the SOAP consumer-proxy password in the external "
+            "endpoint AND in SOAMANAGER; move basic-auth consumer "
+            "proxies to SSL client-cert or OAuth2 wherever supported"
+        ),
+        fix_steps=[
+            "Identify every consumer proxy / logical port the SAPMAP "
+            "finding named.  In SOAMANAGER (transaction SOAMANAGER "
+            "or /nSOAMANAGER): Service Administration → Manage "
+            "Consumer Proxies → the named proxy → its logical port.  "
+            "Change the password (Configurations → Transport Settings "
+            "→ Transport Binding → Authentication).",
+            "Rotate the account password on the external WS endpoint "
+            "itself.  SAPMAP exposed the credential to the engagement; "
+            "anywhere the same service account is reused with this "
+            "password is at risk.",
+            "Where the WS provider supports it, migrate the consumer "
+            "proxy from Basic to SSL Client Certificate auth (SOAMANAGER "
+            "Configurations → Authentication Method: SSL Client Cert) "
+            "or to OAuth2 Resource Owner / Client Credentials.  Cert / "
+            "token material is harder to replay from an off-box "
+            "operator.",
+            "Restrict S_TABU_DIS for RSECTAB (standard SecStore "
+            "hardening — same control as other creds.* SecStore "
+            "findings).",
+        ],
+        verification=[
+            "Attempt Basic logon to the external endpoint with the "
+            "OLD password — must fail with 401.",
+            "Trigger the SOAP consumer-proxy call from the SAP side "
+            "(the business transaction that uses it, or SRT_UTIL ping "
+            "if the proxy supports one) — must succeed with the NEW "
+            "credentials.",
+        ],
+        refs=[
+            _note(1485029),
+            _attack("T1555"),
+            _attack("T1078"),
+        ],
+        requires_restart=False,
+        effort_minutes=90,
+        severity_if_delayed="HIGH",
+    ),
+
     "creds.basic_credential": Remediation(
         fix_summary=(
             "Rotate the HTTP basic-auth password; constrain the paired "
