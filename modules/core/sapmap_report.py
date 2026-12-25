@@ -5568,6 +5568,56 @@ def _html_wsrfc_section(state: SAPMAPState) -> str:
         f'<tbody>{"".join(rows)}</tbody></table></section>')
 
 
+def _html_soap_bindings_section(state: SAPMAPState) -> str:
+    """Issue #376 — resolved live SOAP consumer-proxy endpoints.
+
+    Lists the outbound WS endpoints the ABAP kernel calls out to, as
+    resolved from SOA Manager runtime config (SRT_CFG_CLI_ASGN).  Returns
+    ``''`` when no node carries resolved bindings so the section is
+    omitted on empty landscapes.
+    """
+    rows = []
+    n_sys = 0
+    for sid in sorted((state.nodes or {}).keys()):
+        n = (state.nodes or {}).get(sid)
+        bindings = getattr(n, "soap_consumer_bindings", None) or []
+        consumers = [b for b in bindings if b.get("side") == "consumer"]
+        if not consumers:
+            continue
+        n_sys += 1
+        for b in consumers:
+            endpoint = b.get("endpoint_url") or ""
+            if not endpoint and b.get("destination"):
+                endpoint = f"(SM59 dest: {b.get('destination')})"
+            endpoint = endpoint or "—"
+            rows.append(
+                f'<tr>'
+                f'<td class="mono"><b>{_hesc(sid)}</b></td>'
+                f'<td class="mono" style="font-size:11px">{_hesc(b.get("lp_name") or "—")}</td>'
+                f'<td class="mono" style="font-size:11px">{_hesc(b.get("proxy_class") or "—")}</td>'
+                f'<td class="mono" style="font-size:11px;word-break:break-all;'
+                f'max-width:320px"><code>{_hesc(endpoint)}</code></td>'
+                f'</tr>')
+    if not rows:
+        return ""
+    return (
+        '<section id="sec-soap-bindings">'
+        '<h2>🧭 SOAP consumer-proxy endpoints</h2>'
+        f'<p style="font-size:12px;color:#6b7280;margin:0 0 12px">'
+        f'<b>{len(rows)}</b> live SOAP consumer-proxy binding(s) across '
+        f'<b>{n_sys}</b> system(s), resolved from SOA Manager runtime '
+        f'config (<code>SRT_CFG_CLI_ASGN</code>).  These are the external '
+        f'HTTP endpoints the ABAP kernel calls OUT to via SOAMANAGER-'
+        f'registered consumer proxies — outbound-trust targets and '
+        f'lateral-movement leads.  The recovered <code>/SRT/CONFIG/</code> '
+        f'SecStore passwords are the credentials used for these calls '
+        f'(the opt-in probe confirms reachability + auth).</p>'
+        '<table class="grid">'
+        '<thead><tr><th>System</th><th>Logical port</th>'
+        '<th>Proxy class</th><th>Resolved endpoint</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></section>')
+
+
 def _html_lock_section(state: SAPMAPState) -> str:
     """Issue #85 host-lock guardrail — HTML sibling of _lock_section.
 
@@ -6331,6 +6381,7 @@ def build_html_report(state: SAPMAPState,
     cert_dest_section_html = _html_cert_auth_destinations_section(state)
     snc_identity_section_html = _html_snc_identity_section(state)
     wsrfc_section_html = _html_wsrfc_section(state)
+    soap_bindings_section_html = _html_soap_bindings_section(state)
     # Issue #85 — host-lock guardrail scoping section.
     lock_section_html = _html_lock_section(state)
     attack_coverage_html = _html_attack_coverage_section(state)
@@ -6385,6 +6436,8 @@ def build_html_report(state: SAPMAPState,
                               bool(snc_identity_section_html)),
         ("sec-wsrfc",         "📡 WebSocket RFC posture",
                               bool(wsrfc_section_html)),
+        ("sec-soap-bindings", "🧭 SOAP consumer-proxy endpoints",
+                              bool(soap_bindings_section_html)),
         ("sec-lock-guardrail", "🔒 Scoping & the host-lock guardrail",
                               bool(lock_section_html)),
         ("sec-medinfo",       "ℹ️ Medium & informational findings",
@@ -6703,6 +6756,7 @@ def build_html_report(state: SAPMAPState,
   {cert_dest_section_html}
   {snc_identity_section_html}
   {wsrfc_section_html}
+  {soap_bindings_section_html}
 
   {lock_section_html}
 

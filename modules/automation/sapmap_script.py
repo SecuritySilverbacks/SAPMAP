@@ -250,6 +250,11 @@ def _map_step(step: dict) -> tuple:
     if action == "download_secstore":
         return ("POST", f"/api/node/{target}/download_secstore", {}, True)
 
+    if action == "resolve_soap_bindings":
+        # Issue #376 — resolve live SOAP consumer-proxy endpoints from
+        # SOA Manager runtime config via authenticated RFC_READ_TABLE.
+        return ("POST", f"/api/node/{target}/resolve_soap_bindings", {}, True)
+
     if action == "impact_assess":
         payload = {}
         if step.get("client"):
@@ -1682,6 +1687,7 @@ DESTRUCTIVE_ACTIONS = {
     "autopwn",                # full scan → exploit → propagate loop
     "tier3_arm_death_star",   # writes 91 KB binary, ptrace-patches disp+work text
     "pivot_colocated",        # creates a SAPMAP user on co-located siblings
+    "resolve_soap_bindings",  # issue #376 — authenticated RFC read of sensitive SOA outbound-binding config
 }
 
 
@@ -1804,6 +1810,7 @@ _ACTION_LABELS = {
     "test_rfc_single":        "Testing RFC destination",
     "download_hashes":        "Extracting ABAP hashes",
     "download_secstore":      "Downloading ABAP SecStore",
+    "resolve_soap_bindings":  "Resolving SOAP consumer endpoints",
     "extract_java_hashes":    "Extracting Java hashes",
     "java_secstore":          "Extracting Java SecStore",
     "read_java_destinations": "Reading Java JCo destinations",

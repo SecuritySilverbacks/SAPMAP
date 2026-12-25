@@ -1397,6 +1397,33 @@ def extract_data(sid: str, action: str, table: str = "",
     return json.dumps(resp)
 
 
+@mcp.tool()
+def resolve_soap_bindings(sid: str) -> str:
+    """Resolve the live SOAP consumer-proxy endpoints (issue #376).
+
+    Reads SOA Manager runtime config (SRT_CFG_CLI_ASGN consumer bindings
+    + SRT_CFG_SRV_ASGN provider bindings) over authenticated RFC,
+    including the STRING-typed HOST/URL/URL_SUFFIX columns (via
+    USE_ET_DATA_4_RETURN), assembles each binding's outbound URL and
+    stamps node.soap_consumer_bindings.  Reveals the external hosts the
+    ABAP kernel calls OUT to — recon in its own right, and the resolved
+    endpoints can then be probed via the SOAP consumer probe
+    (binding_index).
+
+    Needs a verified RFC credential on the node.  Destructive-guarded
+    because it issues authenticated reads of sensitive outbound-binding
+    config.
+
+    Args:
+        sid: Target system SID (must have verified credentials)
+    """
+    if (ro := _read_only_guard()):
+        return ro
+    resp = _api("POST", f"/api/node/{sid}/resolve_soap_bindings", {})
+    _wait_for_tasks(timeout=120)
+    return json.dumps(resp)
+
+
 # ===== TOOLS: SCC (Cloud Connector) =====
 
 @mcp.tool()

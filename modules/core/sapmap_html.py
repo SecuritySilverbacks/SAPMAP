@@ -1445,6 +1445,7 @@ body {
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
       <div class="ctx-item" data-action="check_wsrfc" title="NON-DESTRUCTIVE.  Pre-auth WebSocket-RFC endpoint probe (issue #305).  Sends one HTTP GET with the Upgrade: websocket headers to /sap/bc/rfc on every ICM HTTP/HTTPS port labelled on this node (TLS-autodetected per port).  HTTP 101 Switching Protocols + crypto-valid Sec-WebSocket-Accept per RFC 6455 = wsRFC available.  No credentials sent; ABAP authentication happens inside the WS stream (not at HTTP layer).  Capability floor: SAP_BASIS 754 SP0 + SAP_KERNEL 777 PL0 (ABAP Platform 1909, per SAP KBA 3333728).">&#128225; Check WebSocket RFC Endpoint</div>
       <div class="ctx-item" data-action="enum_webservices" title="NON-DESTRUCTIVE.  Pre-auth SICF / ICM webservice URL enumeration (issue #322).  Walks every icm_http/icm_https/wd_http/wd_https/java_http/java_https port on this node, probes ~170 curated SAP paths (opt-in to full 1633-path wordlist), baseline-200 subtracts default-error handlers, verb-tampers HEAD on 401 responses, and emits CVE-tagged findings for interesting hits (/sap/admin, /sap/bc/soap/rfc, /EemAdminService/EemAdmin, /developmentserver/metadatauploader, etc.).  Pure HTTP GET/HEAD — no WebSocket upgrade, no credentials sent, allow_redirects=False.  Per-port loot JSON at loot/webservices/&lt;SID&gt;/urlscan_*_&lt;ts&gt;.json (0600).  Budget: ~30-60s focused / 3-5 min full on LAN.">&#128270; Enumerate Webservices (SICF)</div>
+      <div class="ctx-item" data-action="resolve_soap_bindings" title="AUTHENTICATED RFC read (needs a verified ABAP credential).  Issue #376 — resolves the live SOAP consumer-proxy endpoints from SOA Manager runtime config (SRT_CFG_CLI_ASGN), including the STRING-typed HOST/URL columns via USE_ET_DATA_4_RETURN that plain RFC_READ_TABLE drops.  Reveals the external HTTP endpoints the ABAP kernel calls OUT to (outbound-trust + lateral-movement leads) and stamps node.soap_consumer_bindings so the 'Probe SOAP consumer endpoint' action can target them.  Reads config only — changes no target state.">&#129517; Resolve SOAP consumer endpoints</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
       <div class="ctx-item" data-action="check_ms">&#128270; CVE-2020-6207 — Check MS Betrusted (10KBlaze)</div>
       <div class="ctx-item" data-action="check_cve_58240">&#128270; CVE-2026-58240 — Check MS ASCS_GW rogue reg.</div>
@@ -7477,6 +7478,12 @@ function getSuggestedActions(n, sid) {
     suggestions.push({icon: '🌐', label: 'Propagate to Reachable', action: 'propagate'});
   if (hasUsableAbap && !(n.secstore_entries || []).length)
     suggestions.push({icon: '🔐', label: 'Download Hashes', action: 'download_hashes'});
+  // Issue #376 — once SOAP consumer creds are recovered from SecStore,
+  // resolve the live outbound endpoints they back (external targets).
+  if (hasUsableAbap
+      && (n.secstore_entries || []).some(e => e && e.category === 'soap_consumer')
+      && !(n.soap_consumer_bindings || []).length)
+    suggestions.push({icon: '🧭', label: 'Resolve SOAP Endpoints', action: 'resolve_soap_bindings'});
   if (isJava && (hasCve31324 || hasGw) && !n.java_secstore_checked)
     suggestions.push({icon: '🔐', label: 'Extract Java Hashes', action: 'download_hashes'});
   if (isJava && (hasCve31324 || hasGw || (n.created_users || []).some(u => (u.method||'').toLowerCase().indexOf('java') === 0)))
@@ -7762,6 +7769,7 @@ function showCtxMenu(e, sid) {
     'check_cve_42884':       isJavaStack,             // Java-only (EP PCM admin WS)
     'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
     'enum_webservices':      hasIcmHttpOrHttps,       // #322 — SICF enum needs an ICM HTTP/HTTPS port
+    'resolve_soap_bindings': hasUsableAbapAccess,     // #376 — authenticated RFC read of SOA Manager config (ABAP + verified cred / created user)
     'set_wsrfc_override':    true,                    // operator config — always offer
     'trust_wsrfc_cert':      true,                    // operator config — always offer (PR 5f)
     'enable_wsrfc':          true,                    // operator config — always offer (PR 5g)
@@ -8124,6 +8132,7 @@ function showCtxMenu(e, sid) {
     'check_cve_42884':       'Only applicable to Java / double-stack systems (Enterprise Portal PCM admin WS)',
     'check_wsrfc':           'No ICM HTTP/HTTPS port labelled on this node — WebSocket RFC rides the ICM, so the probe has no candidate port.',
     'enum_webservices':      'No ICM HTTP/HTTPS port labelled on this node — the SICF URL enumeration has no candidate port.  Run Standard Scan first.',
+    'resolve_soap_bindings': 'Needs a verified ABAP credential (or a SAPMAP-created user) — SOA Manager config resolution reads SRT_CFG_CLI_ASGN over authenticated RFC.',
     'check_cve_58240':       'Only applicable to ABAP / double-stack systems (MS is an ABAP kernel component)',
     'exploit_cve_58240_register':   'Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — need a target where the opcode family is recognised',
     'exploit_cve_58240_unregister': 'Nothing to clean up — no rogue ASCS gateway has been registered from this session',
@@ -8409,6 +8418,7 @@ function showCtxMenu(e, sid) {
     // rule do the gating (presence of an icm_http/https port).
     'check_wsrfc':       isSaprouter,
     'enum_webservices':  isSaprouter,                  // #322 — SAProuters carry no ICM
+    'resolve_soap_bindings': isSaprouter || !isAbapStack,  // #376 — SOA Manager (SRT_CFG_*) is an ABAP component; hide on non-ABAP + SAProuter
     'set_wsrfc_override': isSaprouter,
     'trust_wsrfc_cert':  isSaprouter,    // PR 5f — SAProuters carry no ICM
     'enable_wsrfc':      isSaprouter,    // PR 5g — SAProuters carry no ICM
@@ -11499,6 +11509,10 @@ async function ctxAction(action) {
     case 'enum_webservices':
       // Issue #322 — open modal so operator can tune the scan.
       showEnumerateWebservicesModal(sid); break;
+    case 'resolve_soap_bindings':
+      // Issue #376 — resolve live SOAP consumer-proxy endpoints from
+      // SOA Manager runtime config (authenticated RFC read).
+      await api('POST', `node/${sid}/resolve_soap_bindings`); break;
     case 'router_scan': showRouterScanModal(sid); break;
     case 'enum_clients':
       await api('POST', `node/${sid}/enum_clients`); break;

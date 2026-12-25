@@ -4392,6 +4392,13 @@ WRITE_ROUTES = frozenset({
     # (external partner endpoint) and the Basic-confirm sends the
     # extracted credential.
     "/api/node/<sid>/soap_consumer_probe",
+    # Issue #376 — resolve live SOAP consumer-proxy endpoints from SOA
+    # Manager runtime config.  WRITE_ROUTES because it issues
+    # authenticated RFC_READ_TABLE reads of sensitive outbound-binding
+    # config (SRT_CFG_CLI_ASGN / SRT_CFG_SRV_ASGN) — the sensitive-RFC-
+    # read is the deciding WRITE trigger even though it changes no target
+    # state.
+    "/api/node/<sid>/resolve_soap_bindings",
     # TCP/IP destination creation (writes to RFCDES)
     "/api/node/<sid>/create_tcpip_dest",
     # Cleanup was in WRITE_ROUTES through PR A0/A1.  PR C (issue #310
@@ -12914,21 +12921,31 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
     @app.route("/api/node/<sid>/soap_consumer_probe", method="POST")
     def node_soap_consumer_probe(sid):
-        """Issue #21 PR 4 — opt-in outbound reachability + Basic-auth
-        confirm probe for a recovered /SOAP RUNTIME/ consumer-proxy
-        credential.
+        """Issue #21 PR 4 (+ issue #376) — opt-in outbound reachability +
+        Basic-auth confirm probe for a /SOAP RUNTIME/ consumer-proxy
+        endpoint.
 
-        Body: ``{"entry_index": int, "url": str, "user": str?,
-                 "password": str?}`` — operator supplies the URL
-        (typically pasted from the SOAMANAGER UI; SAPMAP does not
-        auto-derive it in this slice because LCRT_WS_PROP /
-        SRT_LPORT_TAB lookups aren't wired here).
+        Body: ``{"entry_index": int?, "binding_index": int?, "url": str?,
+                 "user": str?, "password": str?}``.
 
-        Fires ONE GET ``<url>?wsdl`` and, on 401 Basic challenge
-        with creds supplied, ONE Basic-auth GET on the base URL.
-        NEVER POSTs a ``<soap:Envelope>``.  Pre-socket blocklist
-        refuses localhost / 127.0.0.1 / ::1 / the SAPMAP node's
-        own ip/hostname.
+        The endpoint URL comes from one of (precedence): an explicit
+        operator-supplied ``url``; else ``binding_index`` into
+        ``node.soap_consumer_bindings`` (resolved by the issue #376
+        'Resolve SOAP consumer endpoints' action — ``endpoint_url`` of
+        that binding).  ``entry_index`` (optional) selects a recovered
+        ``soap_consumer`` SecStore credential to try; pass -1 / omit for
+        a WSDL-only reachability probe with no credential.
+
+        NOTE: SAPMAP does NOT auto-map a recovered credential to a
+        resolved binding — the RSECTAB /SRT/CONFIG/<GUID> key does not
+        reliably join to SRT_CFG_CLI_ASGN.BINDING_KEY on every kernel.
+        The operator pairs a credential (entry_index) with an endpoint
+        (binding_index / url) deliberately.
+
+        Fires ONE GET ``<url>?wsdl`` and, on 401 Basic challenge with
+        creds supplied, ONE Basic-auth GET on the base URL.  NEVER POSTs
+        a ``<soap:Envelope>``.  Pre-socket blocklist refuses localhost /
+        127.0.0.1 / ::1 / the SAPMAP node's own ip/hostname.
         """
         response.content_type = "application/json"
         data = request.json or {}
@@ -12936,29 +12953,56 @@ def create_app(api: SAPMAPApi) -> Bottle:
         if not node:
             return json.dumps({"error": f"Node {sid} not found"})
 
-        try:
-            idx = int(data.get("entry_index", -1))
-        except (TypeError, ValueError):
-            return json.dumps({"error": "entry_index must be an int"})
         url = (data.get("url") or "").strip()
+
+        # Issue #376: resolve the URL from a previously-resolved live
+        # binding when the operator passes binding_index instead of url.
+        binding_label = ""
+        if not url and data.get("binding_index") is not None:
+            try:
+                bidx = int(data.get("binding_index"))
+            except (TypeError, ValueError):
+                return json.dumps({"error": "binding_index must be an int"})
+            bindings = getattr(node, "soap_consumer_bindings", None) or []
+            if bidx < 0 or bidx >= len(bindings):
+                return json.dumps({"error": "binding_index out of range "
+                                   "(run 'Resolve SOAP consumer endpoints' "
+                                   "first)"})
+            b = bindings[bidx]
+            url = (b.get("endpoint_url") or "").strip()
+            binding_label = b.get("lp_name") or ""
+            if not url:
+                return json.dumps({
+                    "error": f"binding {bidx} ({binding_label!r}) has no "
+                             f"direct URL (it rides an SM59 destination "
+                             f"{b.get('destination','')!r}) — resolve that "
+                             f"leg via RFCDES or supply a url"})
+
         if not url:
             return json.dumps({
-                "error": "url required (operator-supplied — SAPMAP "
-                         "does not auto-derive the WS endpoint in "
-                         "this slice)"})
+                "error": "url or binding_index required (supply a URL, or "
+                         "run 'Resolve SOAP consumer endpoints' and pass "
+                         "binding_index)"})
         if not url.startswith(("http://", "https://")):
             return json.dumps({
                 "error": "url must be http:// or https://"})
 
-        entries = getattr(node, "secstore_entries", None) or []
-        if idx < 0 or idx >= len(entries):
-            return json.dumps({"error": "entry_index out of range"})
-        entry = entries[idx]
-        if entry.get("category") != "soap_consumer":
-            return json.dumps({
-                "error": f"entry {idx} is category "
-                         f"{entry.get('category')!r}, not "
-                         f"'soap_consumer'"})
+        # entry_index is OPTIONAL now — -1 / omitted = WSDL-only probe.
+        try:
+            idx = int(data.get("entry_index", -1))
+        except (TypeError, ValueError):
+            return json.dumps({"error": "entry_index must be an int"})
+        entry = None
+        if idx >= 0:
+            entries = getattr(node, "secstore_entries", None) or []
+            if idx >= len(entries):
+                return json.dumps({"error": "entry_index out of range"})
+            entry = entries[idx]
+            if entry.get("category") != "soap_consumer":
+                return json.dumps({
+                    "error": f"entry {idx} is category "
+                             f"{entry.get('category')!r}, not "
+                             f"'soap_consumer'"})
 
         from sap_soap_consumer_probe import (
             probe_endpoint, _is_self_or_localhost,
@@ -12970,7 +13014,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
                          f"refused to prevent self-DoS / tunnel loop"})
 
         user = str(data.get("user") or "")
-        password = str(data.get("password") or entry.get("password") or "")
+        password = str(data.get("password")
+                       or (entry.get("password") if entry else "") or "")
 
         def _run():
             r = probe_endpoint(url, user, password)
@@ -12978,7 +13023,8 @@ def create_app(api: SAPMAPApi) -> Bottle:
                   f"{sid}: SOAP probe {url!r}: "
                   f"{r['probe_result']} (status={r['http_status']} "
                   f"auth={r['auth_scheme']!r})")
-            entry["soap_probe_result"] = r
+            if entry is not None:
+                entry["soap_probe_result"] = r
             try:
                 api.state.save_async()
             except Exception:
@@ -12986,6 +13032,46 @@ def create_app(api: SAPMAPApi) -> Bottle:
 
         _bg(f"{sid}:soap_probe_{idx}",
             "Probe SOAP consumer endpoint", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/resolve_soap_bindings", method="POST")
+    def node_resolve_soap_bindings(sid):
+        """Issue #376 — resolve the live SOAP consumer-proxy endpoints
+        from SOA Manager runtime config (SRT_CFG_CLI_ASGN) plus provider
+        bindings (SRT_CFG_SRV_ASGN), over authenticated RFC.
+
+        Reads the STRING-typed HOST/URL/URL_SUFFIX columns via
+        USE_ET_DATA_4_RETURN, assembles each binding's outbound URL,
+        stamps ``node.soap_consumer_bindings`` and emits one INFO
+        finding naming the external hosts the target calls out to.  The
+        resolved endpoints can then be probed via
+        ``soap_consumer_probe`` with ``binding_index``.
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+        creds = node.best_credentials()
+        if creds is None:
+            return json.dumps({"error": "no verified credentials for this "
+                               "node — SOAP binding resolution needs an "
+                               "authenticated RFC logon"})
+
+        from sap_soap_consumer_probe import integrate_soap_bindings
+
+        def _run():
+            try:
+                integrate_soap_bindings(node, api.state, creds=creds)
+            except Exception as e:
+                print(f"[!] {sid}: resolve_soap_bindings failed — "
+                      f"{type(e).__name__}: {e}")
+            try:
+                api.state.save_async()
+            except Exception:
+                pass
+
+        _bg(f"{sid}:resolve_soap_bindings",
+            "Resolve SOAP consumer endpoints", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/propagate_ticket", method="POST")

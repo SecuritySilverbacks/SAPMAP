@@ -398,6 +398,12 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # engagement timeline shows reachability check vs secret
     # recovery.
     "recon.soap_consumer_probe": ["T1046", "T1595.002"],
+    # Issue #376 — resolve live SOAP consumer-proxy endpoints from SOA
+    # Manager runtime config (SRT_CFG_CLI_ASGN) over authenticated RFC.
+    # Discovery of the external hosts/URLs the ABAP kernel calls OUT to:
+    # system-info discovery (T1082) + remote-system / network-service
+    # discovery (T1018 / T1046).
+    "discovery.soap_url_resolve": ["T1082", "T1018", "T1046"],
     # Issue #21 PR 3 — /SEC/BASIC/* HTTP basic-auth credential pairs
     # and /GRAPH/* Microsoft Graph OAuth2 tokens in ABAP SecStore.
     # Both are recovered-credential-store primitives (T1555).
