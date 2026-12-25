@@ -13540,8 +13540,8 @@ function showDetails(sid, opts) {
     ${(() => {
       const ss = n.secstore_entries || [];
       if (ss.length === 0) return '';
-      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#484f58',pse:'#484f58',oauth2_client:'#a371f7',basic:'#58a6ff',graph:'#00a4ef',other:'#484f58'};
-      const catLabels = {rfc:'RFC',db:'DB',cts:'CTS',smtp:'SMTP',hmac:'HMAC',pse:'PSE',oauth2_client:'OAuth',basic:'BASIC',graph:'GRAPH',other:'?'};
+      const catColors = {rfc:'#f0883e',db:'#58a6ff',cts:'#3fb950',smtp:'#bc8cff',hmac:'#484f58',pse:'#484f58',oauth2_client:'#a371f7',basic:'#58a6ff',graph:'#00a4ef',soap_consumer:'#2da44e',other:'#484f58'};
+      const catLabels = {rfc:'RFC',db:'DB',cts:'CTS',smtp:'SMTP',hmac:'HMAC',pse:'PSE',oauth2_client:'OAuth',basic:'BASIC',graph:'GRAPH',soap_consumer:'SOAP',other:'?'};
       const oa2cProfiles = n.oauth2_profiles || [];
       const oa2cTests = n.oa2c_test_results || [];
       return '<div class="detail-section"><h4>&#128273; SecStore (' + ss.length + ' entries)</h4>' +
@@ -13649,6 +13649,33 @@ function showDetails(sid, opts) {
               }
             }
           }
+          // Issue #21 PR 4 — SOAP consumer enrichment: show proxy
+          // name + logical port, render the probe verdict when the
+          // opt-in "Probe SOAP consumer endpoint" ctx-menu has
+          // fired for this entry.
+          let soapExtra = '';
+          if (cat === 'soap_consumer') {
+            const pxy = e.soap_proxy_name || '';
+            const lp = e.soap_logical_port || '';
+            soapExtra += '<br><span style="color:#2da44e;font-size:10px">'
+              + '&#9729; SOA Manager consumer proxy &middot; '
+              + escHtml(pxy)
+              + (lp ? ' / ' + escHtml(lp) : '')
+              + '</span>';
+            const sp = e.soap_probe_result || null;
+            if (sp) {
+              const ok = sp.probe_result && (
+                sp.probe_result.indexOf('reachable_') === 0
+                || sp.probe_result.indexOf('cred') === 0);
+              const col = ok ? '#3fb950' : '#f85149';
+              soapExtra += '<br><span style="color:' + col + ';font-size:10px">'
+                + (ok ? '&#10004; ' : '&#10008; ')
+                + escHtml(sp.probe_result)
+                + ' &middot; HTTP ' + (sp.http_status || 0)
+                + (sp.auth_scheme ? ' &middot; auth=' + escHtml(sp.auth_scheme) : '')
+                + '</span>';
+            }
+          }
           // Issue #21 PR 2 — PSE PIN enrichment: a /STRUST_PSE_PIN/
           // entry is a candidate PIN for SAPSYS.pse decryption.
           // Pre-PR-2 these rows were decrypted but never consumed;
@@ -13672,6 +13699,7 @@ function showDetails(sid, opts) {
             smtpExtra +
             basicExtra +
             graphExtra +
+            soapExtra +
             pseExtra +
             '<br><span class="ss-masked" style="color:#8b949e">' + masked + '</span>' +
             '<span class="ss-plain" style="display:none;color:#3fb950">' + escHtml(pwd) + '</span>' +

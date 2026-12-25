@@ -140,12 +140,21 @@ CATEGORISER_MATRIX = [
     # lands.  Flipping them to a new category on an earlier PR is
     # how a silent categoriser-cascade regression would present —
     # the matrix fails loudly instead of letting it ship.
+    # Issue #21 PR 4 — /SOAP RUNTIME/, /WSP_, /SRT/ categorised.
     ("/SOAP RUNTIME/MY_PROXY/LP_DEFAULT",
-     "other",
-     None),                          # becomes 'soap_consumer' in PR 4
+     "soap_consumer",
+     {"soap_proxy_name": "MY_PROXY", "soap_logical_port": "LP_DEFAULT"}),
     ("/WSP_SOAP_RUNTIME",
+     "soap_consumer",
+     {"soap_proxy_name": "SOAP_RUNTIME", "soap_logical_port": ""}),
+    ("/SRT/CTR_1234",
+     "soap_consumer",
+     {"soap_proxy_name": "CTR_1234", "soap_logical_port": ""}),
+    # Negative regression — /SOAPUI/ (no slash separator into runtime)
+    # must stay 'other'.
+    ("/SOAPUI/RESULT",
      "other",
-     None),                          # becomes 'soap_consumer' in PR 4
+     None),
     # Issue #21 PR 3 — /SEC/BASIC/ + /GRAPH/ now categorised.
     ("/SEC/BASIC/MY_APP/USER1",
      "basic",

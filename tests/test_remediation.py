@@ -178,6 +178,11 @@ def test_every_capability_in_attack_map_has_remediation_or_explicit_exemption():
         # T1087.004 (Cloud Account Discovery) because that's what the
         # /me call enumerates.
         "recon.graph_me_probe",
+        # Issue #21 PR 4 — opt-in outbound WSDL + Basic-auth-confirm
+        # probe for /SOAP RUNTIME/ consumer-proxy credentials.  Not
+        # a vulnerability itself — the vulnerability is
+        # creds.soap_consumer which HAS a catalog entry.
+        "recon.soap_consumer_probe",
     }
     missing = []
     for cap in sapmap_attack.CAPABILITY_MAP:

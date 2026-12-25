@@ -379,6 +379,17 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     #   T1606         — Forge Web Credentials (the downstream
     #                   STRUSTSSO2 ticket the chain produces)
     "creds.pse_pin_secstore":    ["T1555", "T1552.004", "T1606"],
+    # Issue #21 PR 4 — SOA Manager consumer-proxy credentials from
+    # /SOAP RUNTIME/<proxy>/<logical_port> RSECTAB entries.  The
+    # recovered secret logs the operator in to the EXTERNAL endpoint
+    # the ABAP kernel was calling out to (third-party SaaS,
+    # partner backend, SAP cloud service).
+    "creds.soap_consumer":       ["T1555", "T1078"],
+    # Opt-in outbound probe — GET <url>?wsdl + optional Basic auth-
+    # confirm.  Not a vulnerability itself; distinct event so the
+    # engagement timeline shows reachability check vs secret
+    # recovery.
+    "recon.soap_consumer_probe": ["T1046", "T1595.002"],
     # Issue #21 PR 3 — /SEC/BASIC/* HTTP basic-auth credential pairs
     # and /GRAPH/* Microsoft Graph OAuth2 tokens in ABAP SecStore.
     # Both are recovered-credential-store primitives (T1555).
