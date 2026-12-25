@@ -1210,7 +1210,18 @@ def decrypt_entry(data_hex: str, key_hex: str = DEFAULT_KEY_HEX) -> dict:
         sid         = data_pass1[140:143].rstrip(b"\x00").decode("ascii", errors="replace").strip()
         inst_nr     = data_pass1[143:153].rstrip(b"\x00").decode("ascii", errors="replace").strip()
 
+        # Lossy latin-1 decode stays as the primary display shape —
+        # everything downstream (GUI reveal-on-click, logon retry,
+        # dbcon pairing) reads ``entry['password']`` as a str.
+        # ``_raw_pw_b64`` is the raw-bytes sibling for callers that
+        # need lossless round-trip: HMAC signing keys (issue #21 PR 5)
+        # routinely contain bytes 0x80-0xFF that latin-1 preserves
+        # as characters but ``str.encode('utf-8')`` later mangles into
+        # multi-byte UTF-8 sequences, producing wrong signatures.
+        # Always base64 so the value survives JSON state-file encode.
+        import base64 as _b64_raw
         result["password"]    = pass_bytes.decode("latin-1", errors="replace")
+        result["_raw_pw_b64"] = _b64_raw.b64encode(pass_bytes).decode("ascii")
         result["password_len"] = pass_len
         result["sid"]         = sid
         result["instance_nr"] = inst_nr
@@ -2080,10 +2091,17 @@ def integrate_results(node, state, results: list):
 # ---------------------------------------------------------------------------
 
 def save_loot(node_sid: str, results: list, loot_dir: str) -> str:
-    """Save decrypted results as JSON loot file. Returns absolute file path."""
-    os.makedirs(loot_dir, exist_ok=True)
+    """Save decrypted results as JSON loot file. Returns absolute file path.
+
+    Uses :func:`sapmap_loot_io.write_loot_json` so the file lands at
+    mode 0600 — SecStore loot contains plaintext RFC passwords, DBCON
+    credentials, OAuth2 client secrets, HMAC signing keys and (as of
+    issue #21) SMTP / SOAP / Basic / Graph bearer tokens.  Pre-issue
+    #21 this writer used ``open(path, 'w')`` + the operator's umask,
+    typically landing a world-readable 0644 file (defense-in-depth gap
+    flagged in the 2026-11 codex security review).
+    """
+    from sapmap_loot_io import write_loot_json
     ts       = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = os.path.join(loot_dir, f"secstore_{node_sid}_{ts}.json")
-    with open(filename, "w") as f:
-        json.dump(results, f, indent=2)
-    return filename
+    return write_loot_json(filename, results)
