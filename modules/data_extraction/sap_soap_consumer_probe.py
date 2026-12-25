@@ -298,7 +298,8 @@ def _assemble_endpoint_url(protocol: str, host: str, port: str,
     return f"{proto}://{netloc}{path}{suffix}"
 
 
-def resolve_consumer_bindings(node, creds=None, *, read_table=None):
+def resolve_consumer_bindings(node, creds=None, *, read_table=None,
+                              stats=None):
     """Resolve the live SOAP consumer-proxy endpoints from SOA Manager
     runtime config.
 
@@ -310,6 +311,12 @@ def resolve_consumer_bindings(node, creds=None, *, read_table=None):
     ``read_table`` is injectable so tests can supply a stub; by default
     the real ``sapmap_rfc.read_table`` is imported lazily (avoids a hard
     import cycle + keeps the module importable without the RFC backend).
+
+    ``stats`` — optional dict the caller passes in to learn whether each
+    table read SUCCEEDED (vs raised).  Populated with ``cli_read_ok`` /
+    ``srv_read_ok`` booleans.  The issue #375 orphan signal needs this to
+    distinguish a genuinely-empty live-binding set (safe to reason about)
+    from a failed read (must NOT be read as "no live bindings").
 
     Returns ``list[dict]`` — one entry per live binding::
 
@@ -323,6 +330,10 @@ def resolve_consumer_bindings(node, creds=None, *, read_table=None):
     if read_table is None:
         from sapmap_rfc import read_table as _rt
         read_table = _rt
+    if stats is None:
+        stats = {}
+    stats.setdefault("cli_read_ok", False)
+    stats.setdefault("srv_read_ok", False)
 
     bindings = []
 
@@ -331,6 +342,7 @@ def resolve_consumer_bindings(node, creds=None, *, read_table=None):
         cli_rows = read_table(node, "SRT_CFG_CLI_ASGN",
                               fields=_CLI_ASGN_FIELDS, creds=creds,
                               long_strings=True, max_rows=2000) or []
+        stats["cli_read_ok"] = True
     except Exception as e:
         print(f"[!] {getattr(node, 'sid', '?')}: SRT_CFG_CLI_ASGN read "
               f"failed — {type(e).__name__}: {e}")
@@ -360,6 +372,7 @@ def resolve_consumer_bindings(node, creds=None, *, read_table=None):
         srv_rows = read_table(node, "SRT_CFG_SRV_ASGN",
                               fields=_SRV_ASGN_FIELDS, creds=creds,
                               long_strings=False, max_rows=2000) or []
+        stats["srv_read_ok"] = True
     except Exception as e:
         print(f"[!] {getattr(node, 'sid', '?')}: SRT_CFG_SRV_ASGN read "
               f"failed — {type(e).__name__}: {e}")
@@ -390,8 +403,9 @@ def integrate_soap_bindings(node, state=None, creds=None, *, read_table=None):
     collapses repeats).
     """
     sid = getattr(node, "sid", "?")
+    stats = {}
     bindings = resolve_consumer_bindings(node, creds=creds,
-                                         read_table=read_table)
+                                         read_table=read_table, stats=stats)
 
     consumers = [b for b in bindings if b["side"] == "consumer"]
     providers = [b for b in bindings if b["side"] == "provider"]
@@ -435,4 +449,89 @@ def integrate_soap_bindings(node, state=None, creds=None, *, read_table=None):
     print(f"[+] {sid}: SOAP binding resolution done — "
           f"{len(consumers)} consumer ({len(with_url)} with URL), "
           f"{len(providers)} provider binding(s)")
+
+    # Issue #375 — candidate-orphan hygiene signal (depends on the live
+    # binding read above).  Only safe to reason about when the consumer-
+    # binding table was actually readable.
+    try:
+        flag_candidate_orphan_soap_creds(
+            node, state, consumer_bindings=consumers,
+            binding_read_ok=bool(stats.get("cli_read_ok")))
+    except Exception as e:
+        print(f"[!] {sid}: candidate-orphan soap flag failed — "
+              f"{type(e).__name__}: {e}")
+
     return bindings
+
+
+def flag_candidate_orphan_soap_creds(node, state=None, *,
+                                     consumer_bindings=None,
+                                     binding_read_ok=False):
+    """Issue #375 (re-scoped) — conservative 'candidate orphaned SOAP
+    credential' hygiene signal.
+
+    Context: the recovered ``/SRT/CONFIG/<GUID>`` SecStore credentials do
+    NOT key-join to the live SOA Manager bindings on every kernel (the
+    GUID is neither a BINDING_KEY nor a CONFIG_KEY; the logical
+    SRT_CFG_BNDG/DATA tables can be empty).  So SAPMAP deliberately does
+    NOT claim a specific credential is dead.  Instead, when the live
+    consumer-binding table was read successfully, it compares COUNTS: a
+    surplus of recovered SOAP credentials over live consumer bindings is
+    a candidate pool of stale secrets (credentials for deleted or
+    re-activated proxies) — which still matter because a stale credential
+    may remain valid on the remote endpoint, and because leftover secrets
+    in RSECTAB are a hygiene concern.
+
+    Emits one INFO ``soap_consumer.candidate_orphaned`` finding, and ONLY
+    when:
+      * ``binding_read_ok`` (we must not read a failed RFC call as "no
+        live bindings"), AND
+      * there are recovered soap_consumer credentials, AND
+      * recovered-cred count > live-consumer-binding count (a surplus).
+
+    Never fires a per-credential verdict.  Returns the emitted record (or
+    None).
+    """
+    sid = getattr(node, "sid", "?")
+    if not binding_read_ok:
+        return None
+
+    recovered = [e for e in (getattr(node, "secstore_entries", None) or [])
+                 if e.get("category") == "soap_consumer" and e.get("password")]
+    if not recovered:
+        return None
+
+    if consumer_bindings is None:
+        consumer_bindings = [b for b in
+                             (getattr(node, "soap_consumer_bindings", None) or [])
+                             if b.get("side") == "consumer"]
+    n_rec = len(recovered)
+    n_live = len(consumer_bindings)
+    surplus = n_rec - n_live
+    if surplus <= 0:
+        return None
+
+    try:
+        from sapmap_findings import emit_finding
+    except Exception:
+        return None
+
+    msg = (
+        f"{n_rec} recovered SOAP consumer-proxy credential(s) in ABAP "
+        f"SecStore, but only {n_live} live consumer binding(s) resolved "
+        f"from SOA Manager config — up to {surplus} may be stale / "
+        f"orphaned (credentials for deleted or re-activated proxies).  "
+        f"NOTE: SAPMAP cannot attribute individual credentials to live "
+        f"bindings on this kernel (the /SRT/CONFIG/<GUID> SecStore key "
+        f"does not reliably key-join to SRT_CFG_CLI_ASGN.BINDING_KEY), so "
+        f"this is a candidate hygiene signal, not a per-credential "
+        f"verdict.  A stale credential may still be valid on the remote "
+        f"endpoint (test with the opt-in probe) and leftover secrets in "
+        f"RSECTAB are a clean-up concern.")
+    return emit_finding(
+        "INFO", sid, msg,
+        ref="soap_consumer.candidate_orphaned",
+        attack_capability="creds.soap_consumer",
+        meta={"n_recovered": n_rec,
+              "n_live_consumer_bindings": n_live,
+              "n_candidate_orphans": surplus})
