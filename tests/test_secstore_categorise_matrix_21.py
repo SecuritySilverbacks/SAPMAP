@@ -67,20 +67,34 @@ CATEGORISER_MATRIX = [
      "cts",
      None),
 
-    # -- SMTP (substring match — pre-issue-21 shape) -----------------
-    # TODO(issue #21 PR 1): the substring match becomes a tightened
-    # _RE_SMTP regex.  When that lands, add BC_SX_SMTP /
-    # BC_SX_SMTP_<node> / /SMTP/<node> / /BC/XOAUTH2/<app>/<key>
-    # positive rows + the MY_RFC_SMTP_BRIDGE negative-regression row.
-    # Current loose matcher still claims them all, so pin the status
-    # quo to catch any *silent* change in behavior from an unrelated
-    # PR between now and PR 1's landing.
+    # -- SMTP (compiled regex — issue #21 PR 1) ----------------------
+    # Pin the full set the PR 1 tightened regex must catch, plus the
+    # negative-regression row that was a false-positive under the
+    # pre-PR-1 'SMTP' substring match (MY_RFC_SMTP_BRIDGE correctly
+    # falls through to 'other' now).
     ("BC_SX_SMTP",
      "smtp",
-     None),
+     {"smtp_node_id": "", "smtp_is_oauth": False}),
     ("100 BC_SX_SMTP",
      "smtp",
-     {"mandt": "100"}),
+     {"mandt": "100", "smtp_node_id": ""}),
+    ("BC_SX_SMTP_PROD01",
+     "smtp",
+     {"smtp_node_id": "PROD01", "smtp_is_oauth": False}),
+    ("/SMTP/CUSTOM_NODE",
+     "smtp",
+     {"smtp_node_id": "CUSTOM_NODE"}),
+    ("/SAPSMTP/TEST",
+     "smtp",
+     {"smtp_node_id": "TEST"}),
+    ("/BC/XOAUTH2/O365_GRAPH/SECRET_01",
+     "smtp",
+     {"smtp_is_oauth": True}),  # was 'other' pre-PR-1
+    # Negative regression — the pre-PR-1 ``'SMTP' in ident.upper()``
+    # substring claimed this as 'smtp'.  The compiled regex must NOT.
+    ("MY_RFC_SMTP_BRIDGE",
+     "other",
+     None),
 
     # -- HMAC (narrow pre-issue-21 regex) ----------------------------
     # TODO(issue #21 PR 5): _RE_HMAC broadens to catch /SMD/HMAC_*,

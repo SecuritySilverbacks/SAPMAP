@@ -147,6 +147,13 @@ TECHNIQUES: Dict[str, Dict] = {
     "T1555":     {"name": "Credentials from Password Stores", "tactic": "TA0006"},
     "T1606":     {"name": "Forge Web Credentials",          "tactic": "TA0006"},
 
+    # Collection — email / mailbox access via recovered mail-relay creds
+    "T1114":     {"name": "Email Collection",                "tactic": "TA0009"},
+
+    # Initial Access — internal spearphishing from a compromised mail
+    # relay (service account signs the message so DKIM/SPF pass).
+    "T1534":     {"name": "Internal Spearphishing",          "tactic": "TA0001"},
+
     # Valid Accounts (cross-tactic in MITRE — kept under Initial Access here)
     "T1078":     {"name": "Valid Accounts",                 "tactic": "TA0001"},
     "T1078.001": {"name": "Default Accounts",               "tactic": "TA0001", "sub_of": "T1078"},
@@ -355,6 +362,19 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     "data.pse_export":           ["T1552.004", "T1145"],
     "creds.ssh_private_key":     ["T1552.004", "T1145"],
     "creds.oa2c_secrets":        ["T1555"],
+    # SMTP outbound-relay credentials in the ABAP SecStore (issue #21
+    # PR 1).  BC_SX_SMTP / /SMTP/<node> / /BC/XOAUTH2/<app> entries
+    # hold the AUTH LOGIN passwords (or OAuth2 bearer tokens) that
+    # the ABAP kernel uses to relay transactional mail — SAPMAP
+    # surfaces them as a MEDIUM finding without probing.
+    #   T1555         — credentials recovered from a password store
+    #   T1114         — Email Collection (any attacker who can log
+    #                   in to the relay can also read / send on
+    #                   behalf of its service account)
+    #   T1534         — Internal Spearphishing (the primary abuse
+    #                   capability: signed-from-the-inside phishing
+    #                   using the corporate mail relay)
+    "creds.smtp_outbound":       ["T1555", "T1114", "T1534"],
     # Web Dispatcher's icmauth.txt is an on-disk password file that
     # ICM parses at start-up — reading it (via WD admin creds or an
     # LPE) is Credentials in Files (T1552.001) with a Valid Accounts
