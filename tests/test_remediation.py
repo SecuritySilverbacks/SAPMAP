@@ -171,6 +171,13 @@ def test_every_capability_in_attack_map_has_remediation_or_explicit_exemption():
         # creds.diag_login_screen_leak / data.diag_login_screen_leak
         # capabilities, both of which DO have catalog entries.
         "recon.logon_banner_scan",
+        # Issue #21 PR 3 — one-shot Microsoft Graph /me validator fired
+        # by the operator to confirm a recovered /GRAPH/ bearer still
+        # works.  Not a vulnerability itself (the vulnerability is
+        # creds.graph_token which HAS a catalog entry).  Mapped to
+        # T1087.004 (Cloud Account Discovery) because that's what the
+        # /me call enumerates.
+        "recon.graph_me_probe",
     }
     missing = []
     for cap in sapmap_attack.CAPABILITY_MAP:
