@@ -13605,11 +13605,28 @@ function showDetails(sid, opts) {
               + 'T1534 (internal spearphishing) / T1114 (email collection)'
               + '</span>';
           }
+          // Issue #21 PR 2 — PSE PIN enrichment: a /STRUST_PSE_PIN/
+          // entry is a candidate PIN for SAPSYS.pse decryption.
+          // Pre-PR-2 these rows were decrypted but never consumed;
+          // now ``extract_and_forge_ticket`` auto-inserts them into
+          // its PIN candidate list between cred_v2 and the SAPSYS
+          // fixed-guess default.  The subtitle tells operators why
+          // the PIN matters so they don't skip over the entry as
+          // "just another secret".
+          let pseExtra = '';
+          if (cat === 'pse') {
+            pseExtra += '<br><span style="color:#f1c40f;font-size:10px">'
+              + '&#128273; Auto-tried as PSE PIN by '
+              + '<b>Forge STRUSTSSO2 ticket</b> '
+              + '(after cred_v2, before SAPSYS default)'
+              + '</span>';
+          }
           return '<div class="detail-row ss-reveal" style="cursor:pointer">' +
             '<span class="detail-key" style="color:' + col + ';min-width:50px">' + lbl + '</span>' +
             '<span class="detail-val" style="font-size:11px">' + escHtml(ident) +
             oa2cExtra +
             smtpExtra +
+            pseExtra +
             '<br><span class="ss-masked" style="color:#8b949e">' + masked + '</span>' +
             '<span class="ss-plain" style="display:none;color:#3fb950">' + escHtml(pwd) + '</span>' +
             '</span></div>';
