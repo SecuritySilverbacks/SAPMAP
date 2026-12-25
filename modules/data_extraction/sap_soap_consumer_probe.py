@@ -246,3 +246,193 @@ def _probe_basic_confirm(url, user, password, ctx, timeout, result):
     except Exception as e:
         result["error"] = f"basic-confirm: {type(e).__name__}: {e}"
     return result
+
+
+# ---------------------------------------------------------------------------
+# Live consumer-binding endpoint resolution (issue #376)
+# ---------------------------------------------------------------------------
+#
+# The RSECTAB /SRT/CONFIG/<GUID> credentials recovered by the categoriser
+# do NOT key-join to the live SOA Manager config on every kernel (lab:
+# the GUID is neither a BINDING_KEY nor a CONFIG_KEY, and the logical
+# SRT_CFG_BNDG / SRT_CFG_DATA tables can be empty).  So instead of trying
+# to resolve a URL *per recovered credential*, this resolves the live
+# consumer-proxy bindings directly from the runtime config table
+# SRT_CFG_CLI_ASGN and returns their real outbound endpoints.  These are
+# high-value recon on their own (they name the external hosts the target
+# calls out to) and they give the operator concrete URLs to point the
+# opt-in probe at.
+#
+# The endpoint columns HOST / URL / URL_SUFFIX on SRT_CFG_CLI_ASGN are
+# ABAP STRING-typed, which plain RFC_READ_TABLE silently drops; they are
+# only readable via USE_ET_DATA_4_RETURN (sapmap_rfc.read_table
+# long_strings=True).
+
+# Fields: CHAR/short (always readable) + STRING (need long_strings).
+_CLI_ASGN_FIELDS = [
+    "CLIENT", "BINDING_KEY", "LP_NAME", "PROXY_CLASS",
+    "PROTOCOL", "PORT", "DESTINATION",
+    "HOST", "URL", "URL_SUFFIX",
+]
+_SRV_ASGN_FIELDS = ["CLIENT", "BINDING_KEY", "SD_NAME"]
+
+
+def _assemble_endpoint_url(protocol: str, host: str, port: str,
+                           url_path: str, url_suffix: str) -> str:
+    """Build a probeable URL from the SRT_CFG_CLI_ASGN endpoint columns.
+
+    Returns '' when there is no HOST (the binding rides an SM59
+    DESTINATION instead of a direct URL — the caller resolves that leg
+    via RFCDES, out of scope here).
+    """
+    host = (host or "").strip()
+    if not host:
+        return ""
+    proto = (protocol or "http").strip().lower() or "http"
+    port = (port or "").strip()
+    path = (url_path or "").strip()
+    if path and not path.startswith("/"):
+        path = "/" + path
+    suffix = (url_suffix or "").strip()
+    netloc = f"{host}:{port}" if port else host
+    return f"{proto}://{netloc}{path}{suffix}"
+
+
+def resolve_consumer_bindings(node, creds=None, *, read_table=None):
+    """Resolve the live SOAP consumer-proxy endpoints from SOA Manager
+    runtime config.
+
+    Reads SRT_CFG_CLI_ASGN (client/outbound bindings) and, for recon
+    context, SRT_CFG_SRV_ASGN (provider/inbound bindings) over
+    authenticated RFC.  The STRING endpoint columns are read via
+    ``read_table(..., long_strings=True)``.
+
+    ``read_table`` is injectable so tests can supply a stub; by default
+    the real ``sapmap_rfc.read_table`` is imported lazily (avoids a hard
+    import cycle + keeps the module importable without the RFC backend).
+
+    Returns ``list[dict]`` — one entry per live binding::
+
+        {'binding_key', 'client', 'lp_name', 'proxy_class', 'protocol',
+         'host', 'port', 'url_path', 'url_suffix', 'destination',
+         'endpoint_url', 'side'}
+
+    ``side`` is 'consumer' or 'provider'.  ``endpoint_url`` is '' for a
+    DESTINATION-backed or provider binding.
+    """
+    if read_table is None:
+        from sapmap_rfc import read_table as _rt
+        read_table = _rt
+
+    bindings = []
+
+    # --- Consumer (outbound) bindings — the ones that carry a URL ---
+    try:
+        cli_rows = read_table(node, "SRT_CFG_CLI_ASGN",
+                              fields=_CLI_ASGN_FIELDS, creds=creds,
+                              long_strings=True, max_rows=2000) or []
+    except Exception as e:
+        print(f"[!] {getattr(node, 'sid', '?')}: SRT_CFG_CLI_ASGN read "
+              f"failed — {type(e).__name__}: {e}")
+        cli_rows = []
+
+    for r in cli_rows:
+        endpoint = _assemble_endpoint_url(
+            r.get("PROTOCOL", ""), r.get("HOST", ""), r.get("PORT", ""),
+            r.get("URL", ""), r.get("URL_SUFFIX", ""))
+        bindings.append({
+            "binding_key":  (r.get("BINDING_KEY", "") or "").strip(),
+            "client":       (r.get("CLIENT", "") or "").strip(),
+            "lp_name":      (r.get("LP_NAME", "") or "").strip(),
+            "proxy_class":  (r.get("PROXY_CLASS", "") or "").strip(),
+            "protocol":     (r.get("PROTOCOL", "") or "").strip().lower(),
+            "host":         (r.get("HOST", "") or "").strip(),
+            "port":         (r.get("PORT", "") or "").strip(),
+            "url_path":     (r.get("URL", "") or "").strip(),
+            "url_suffix":   (r.get("URL_SUFFIX", "") or "").strip(),
+            "destination":  (r.get("DESTINATION", "") or "").strip(),
+            "endpoint_url": endpoint,
+            "side":         "consumer",
+        })
+
+    # --- Provider (inbound) bindings — recon context, no outbound URL ---
+    try:
+        srv_rows = read_table(node, "SRT_CFG_SRV_ASGN",
+                              fields=_SRV_ASGN_FIELDS, creds=creds,
+                              long_strings=False, max_rows=2000) or []
+    except Exception as e:
+        print(f"[!] {getattr(node, 'sid', '?')}: SRT_CFG_SRV_ASGN read "
+              f"failed — {type(e).__name__}: {e}")
+        srv_rows = []
+
+    for r in srv_rows:
+        bindings.append({
+            "binding_key":  (r.get("BINDING_KEY", "") or "").strip(),
+            "client":       (r.get("CLIENT", "") or "").strip(),
+            "lp_name":      (r.get("SD_NAME", "") or "").strip(),
+            "proxy_class":  "",
+            "protocol":     "", "host": "", "port": "",
+            "url_path":     "", "url_suffix": "", "destination": "",
+            "endpoint_url": "",
+            "side":         "provider",
+        })
+
+    return bindings
+
+
+def integrate_soap_bindings(node, state=None, creds=None, *, read_table=None):
+    """Resolve live SOAP consumer/provider bindings, stamp them on
+    ``node.soap_consumer_bindings`` and emit one INFO finding naming the
+    external hosts the target calls out to.
+
+    Returns the resolved binding list.  Safe to call repeatedly — it
+    replaces the stamped list and re-emits (the findings-bus dedup window
+    collapses repeats).
+    """
+    sid = getattr(node, "sid", "?")
+    bindings = resolve_consumer_bindings(node, creds=creds,
+                                         read_table=read_table)
+
+    consumers = [b for b in bindings if b["side"] == "consumer"]
+    providers = [b for b in bindings if b["side"] == "provider"]
+    with_url = [b for b in consumers if b["endpoint_url"]]
+    via_dest = [b for b in consumers if not b["endpoint_url"]
+                and b["destination"]]
+
+    try:
+        node.soap_consumer_bindings = bindings
+    except Exception:
+        pass
+
+    if consumers or providers:
+        try:
+            from sapmap_findings import emit_finding
+            hosts = sorted({b["host"] for b in with_url if b["host"]})
+            msg = (
+                f"Resolved {len(consumers)} live SOAP consumer-proxy "
+                f"binding(s) ({len(with_url)} with a direct outbound URL, "
+                f"{len(via_dest)} via an SM59 destination) and "
+                f"{len(providers)} provider binding(s) from SOA Manager "
+                f"runtime config (SRT_CFG_CLI_ASGN / SRT_CFG_SRV_ASGN).  "
+                f"Outbound target host(s): "
+                f"{', '.join(hosts[:8]) if hosts else '(none with a direct URL)'}"
+                f"{' + ' + str(len(hosts) - 8) + ' more' if len(hosts) > 8 else ''}.  "
+                f"These are the external endpoints the ABAP kernel calls "
+                f"OUT to — point the opt-in 'Probe SOAP consumer "
+                f"endpoints' action at them.")
+            emit_finding(
+                "INFO", sid, msg,
+                ref="soap_consumer.bindings_resolved",
+                attack_capability="discovery.soap_url_resolve",
+                meta={"n_consumer": len(consumers),
+                      "n_provider": len(providers),
+                      "n_with_url": len(with_url),
+                      "outbound_hosts": hosts})
+        except Exception as e:
+            print(f"[!] {sid}: soap bindings finding emit failed — "
+                  f"{type(e).__name__}: {e}")
+
+    print(f"[+] {sid}: SOAP binding resolution done — "
+          f"{len(consumers)} consumer ({len(with_url)} with URL), "
+          f"{len(providers)} provider binding(s)")
+    return bindings

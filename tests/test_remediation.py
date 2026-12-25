@@ -183,6 +183,12 @@ def test_every_capability_in_attack_map_has_remediation_or_explicit_exemption():
         # a vulnerability itself — the vulnerability is
         # creds.soap_consumer which HAS a catalog entry.
         "recon.soap_consumer_probe",
+        # Issue #376 — resolve the live SOAP consumer-proxy endpoints
+        # from SOA Manager runtime config.  Info-only discovery of the
+        # external hosts/URLs the ABAP kernel calls OUT to; not a
+        # vulnerability itself (the vulnerability is creds.soap_consumer,
+        # which HAS a catalog entry).
+        "discovery.soap_url_resolve",
     }
     missing = []
     for cap in sapmap_attack.CAPABILITY_MAP:
