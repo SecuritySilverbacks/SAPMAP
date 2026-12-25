@@ -1795,6 +1795,26 @@ _RE_DBCON = re.compile(r"^/DBCON/(.+)$")
 _RE_CTS = re.compile(r"^/CTS/")
 _RE_STRUST = re.compile(r"^/STRUST_PSE_PIN/")
 _RE_HMAC = re.compile(r"^/HMAC_INDEP/")
+# Issue #21 PR 5 — broadened HMAC catchers for application-specific
+# namespaces operators find in the wild beyond the canonical
+# /HMAC_INDEP/ (Solman Diagnostics, Fiori URL signing, custom Z
+# frameworks).  Ordered so the broad ``[A-Z]+/HMAC_`` fallback
+# only fires when the specific prefixes don't match.
+_RE_HMAC_APP = re.compile(
+    r"^/(?P<ns>SMD|SIGNALL|SEC|BC|ZSEC|[A-Z]{3,10})/HMAC(?:[_/]|$)"
+)
+# App-hint dictionary — informs the operator which signing framework
+# the key likely belongs to.  Default '' (unknown) when the namespace
+# is not recognised; the GUI uses this to decide whether to render
+# the operator-forge hint or just the raw-key fingerprint.
+_HMAC_APP_HINTS: dict = {
+    "HMAC_INDEP": "generic CL_HMAC_SECURE_STORE (SAP Note 1920323)",
+    "SMD":        "SMD / SolMan Diagnostics URL signing",
+    "SIGNALL":    "custom integrator signing framework",
+    "SEC":        "Fiori CL_SEC_BASIC_HTTP_HMAC URL signing",
+    "BC":         "SAP Basis framework (varies by sub-namespace)",
+    "ZSEC":       "customer Z-namespace — operator to classify",
+}
 # OAuth 2.0 Client secret stored against the CLIENT_UUID from
 # OA2C_CLIENT.  /OA2C/CS_<32HEX>_<NN>: the hex blob is the CLIENT_UUID
 # with hyphens stripped, NN is a sequence number for rotated secrets.
@@ -1907,9 +1927,41 @@ def categorise_entry(entry: dict) -> dict:
         entry["smtp_is_oauth"] = ident.startswith("/BC/XOAUTH2")
         return entry
 
-    # --- HMAC ---
+    # --- HMAC signing keys (issue #21 PR 5: broadened) ---
+    hmac_ns = ""
     if _RE_HMAC.match(ident):
-        entry["category"] = "hmac"
+        hmac_ns = "HMAC_INDEP"
+    else:
+        m = _RE_HMAC_APP.match(ident)
+        if m:
+            hmac_ns = m.group("ns")
+    if hmac_ns:
+        entry["category"]       = "hmac"
+        entry["hmac_namespace"] = hmac_ns
+        entry["hmac_app_hint"]  = _HMAC_APP_HINTS.get(hmac_ns, "")
+        # SHA-256 is the modern default when the operator can't
+        # pin the signing algorithm.  The forger (deferred to a
+        # follow-up PR per plan) accepts an override.
+        entry["hmac_alg_guess"] = "sha256"
+        # Key length + SHA256 fingerprint (first 16 hex chars) —
+        # both are safe to surface in GUI / report / telemetry;
+        # the raw key bytes live only in entry['_raw_pw_b64']
+        # for the operator to copy out-of-band.
+        import base64 as _b64h, hashlib as _h
+        raw_b64 = entry.get("_raw_pw_b64") or ""
+        if raw_b64:
+            try:
+                raw_bytes = _b64h.b64decode(raw_b64)
+                entry["hmac_key_length"] = len(raw_bytes)
+                entry["hmac_key_fingerprint"] = (
+                    _h.sha256(raw_bytes).hexdigest()[:16])
+            except Exception:
+                entry["hmac_key_length"] = 0
+                entry["hmac_key_fingerprint"] = ""
+        else:
+            # Pre-PR-0 state file — no raw_pw_b64 stored.
+            entry["hmac_key_length"] = len(entry.get("password") or "")
+            entry["hmac_key_fingerprint"] = ""
         return entry
 
     # --- OAuth 2.0 client secret (transaction OA2C_CONFIG) ---
@@ -2153,6 +2205,47 @@ def integrate_results(node, state, results: list):
     except Exception as _e:
         print(f"[!] SecStore: TMS pair failed on {node.sid} — "
               f"{type(_e).__name__}: {_e}")
+
+    # --- HMAC signing-key finding emission (issue #21 PR 5) ---
+    # Surfacing-only per plan: we never auto-forge a signed URL
+    # (engagement-specific URL shape; operator forges in a notebook
+    # with the exfiltrated raw key).  The finding credits the
+    # SecStore primitive and lists the recovered key fingerprints
+    # so the engagement report can show WHAT was recovered without
+    # ever echoing the raw key bytes.
+    try:
+        hmac_entries = [e for e in results
+                        if e.get("category") == "hmac"
+                        and e.get("password")]
+        if hmac_entries:
+            from sapmap_findings import emit_finding
+            namespaces = sorted({e.get("hmac_namespace") or "?"
+                                 for e in hmac_entries})
+            total_bytes = sum(e.get("hmac_key_length") or 0
+                              for e in hmac_entries)
+            msg = (
+                f"{len(hmac_entries)} HMAC signing key(s) recovered "
+                f"from ABAP SecStore ({total_bytes} bytes total) — "
+                f"namespaces: {', '.join(namespaces)}.  Each key is "
+                f"URL-forgery authority for the application that "
+                f"consumes it; operator must identify the signing "
+                f"URL template per engagement (SAPMAP does not auto-"
+                f"forge).  Raw key bytes live only in the loot JSON "
+                f"(mode 0600); report + GUI show SHA256 fingerprints "
+                f"only.")
+            emit_finding(
+                "MEDIUM", node.sid, msg,
+                ref="hmac.signing_key_recovered",
+                attack_capability="creds.hmac_signing_key",
+                meta={"hmac_namespaces": namespaces,
+                      "n_entries":       len(hmac_entries),
+                      "total_bytes":     total_bytes})
+            print(f"[+] SecStore: {node.sid}: {len(hmac_entries)} "
+                  f"HMAC signing key(s) recovered — "
+                  f"namespaces: {namespaces}")
+    except Exception as _e:
+        print(f"[!] SecStore: hmac finding emit failed on "
+              f"{node.sid} — {type(_e).__name__}: {_e}")
 
     # --- /SOAP RUNTIME/ finding emission (issue #21 PR 4) ---
     # Passive finding only — the outbound WSDL/auth probe is opt-in
