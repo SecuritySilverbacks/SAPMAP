@@ -294,7 +294,10 @@ def _assemble_endpoint_url(protocol: str, host: str, port: str,
     if path and not path.startswith("/"):
         path = "/" + path
     suffix = (url_suffix or "").strip()
-    netloc = f"{host}:{port}" if port else host
+    if ":" in host:
+        netloc = f"[{host}]:{port}" if port else f"[{host}]"
+    else:
+        netloc = f"{host}:{port}" if port else host
     return f"{proto}://{netloc}{path}{suffix}"
 
 
