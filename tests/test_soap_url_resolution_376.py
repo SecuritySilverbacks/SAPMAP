@@ -46,6 +46,9 @@ import sap_soap_consumer_probe as soap
     ("http", "h", "", "/x", "", "http://h/x"),   # no port
     ("http", "h", "8000", "/a", "/b", "http://h:8000/a/b"),  # suffix appended
     ("", "h", "80", "", "", "http://h:80"),      # empty proto defaults http
+    # IPv6 hosts must be bracketed per RFC 3986
+    ("http", "::1", "50213", "/x", "", "http://[::1]:50213/x"),
+    ("http", "fe80::1", "", "/x", "", "http://[fe80::1]/x"),
     # No HOST → DESTINATION-backed binding → MUST return '' (never fabricate)
     ("http", "", "50213", "/x", "", ""),
     ("http", "   ", "50213", "/x", "", ""),
