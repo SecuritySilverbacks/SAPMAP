@@ -221,15 +221,19 @@ def walk_items(payload):
                 break
             iid, sid = blob[i], blob[i + 1]
             i += 2
+            lensize = 2 if itype == DIAG_ITEM_APPL else 4
+            if i + lensize > n:
+                break
             if itype == DIAG_ITEM_APPL:
                 ln = struct.unpack_from("!H", blob, i)[0]
-                i += 2
             else:
                 ln = struct.unpack_from("!I", blob, i)[0]
-                i += 4
+            i += lensize
             yield (itype, iid, sid, blob[i:i + ln])
             i += ln
         elif itype == DIAG_ITEM_XMLBLOB:
+            if i + 4 > n:
+                break
             ln = struct.unpack_from("!I", blob, i)[0]
             i += 4
             yield (itype, None, None, blob[i:i + ln])
