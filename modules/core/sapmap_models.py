@@ -4523,6 +4523,78 @@ class SAPMAPState:
         except Exception:
             pass
 
+    def track_captured_ticket(self, ticket: ForgedTicket) -> None:
+        """Register a MYSAPSSO2 ticket CAPTURED from a live logon.
+
+        Unlike :meth:`track_forged_ticket`, this ticket was issued by the
+        system itself in response to a valid authenticated logon (see the
+        ASCS_GW capture listener) — it was NOT minted from a stolen signing
+        key.  So this does NOT mark the node ``pwned`` (no key was
+        compromised), but the captured ticket is a reusable, system-signed
+        bearer credential and is tracked on the same two-tier list
+        (``node.forged_tickets`` + global ``state.forged_tickets``) so the UI
+        and the propagate / replay machinery enumerate and reuse it exactly
+        like a forged one.
+        """
+        self.forged_tickets.append(ticket)
+        node = self.get_node(ticket.sid)
+        if node:
+            node.forged_tickets.append(ticket)
+        try:
+            from sapmap_findings import emit_finding
+            pin_note = ""
+            if ticket.recipient_sid:
+                pin_note = (f" pinned to {ticket.recipient_sid}/"
+                            f"{ticket.recipient_client}")
+            emit_finding(
+                "HIGH", ticket.sid,
+                f"MYSAPSSO2 ticket captured: {ticket.user!r}@"
+                f"{ticket.client}{pin_note}, valid "
+                f"{ticket.validity_min} min — a system-signed bearer "
+                f"credential replayable password-free across the "
+                f"{ticket.sid} STRUSTSSO2 trust subgraph",
+                attack_capability="lateral.mysapsso2_capture",
+            )
+        except Exception:
+            pass
+
+    def track_captured_credential(self, cred, sid: str = "",
+                                  source: str = "") -> None:
+        """Register a logon CREDENTIAL captured off the wire — the
+        non-ticket sibling of :meth:`track_captured_ticket`.
+
+        A password-based logon (or a forwarded user read) redirected to a
+        rogue ASCS gateway yields a reusable credential directly, no signing
+        key needed.  The credential is stored on the target node's
+        ``credentials`` list with ``verified=False`` (it has not been
+        test-logged-on yet) so the UI shows it and the operator can promote
+        it with a Test Connection.  De-duped on (username, kind).  Does NOT
+        mark the node ``pwned``.
+        """
+        node = self.get_node(sid) if sid else None
+        if node is not None:
+            if node.credentials is None:
+                node.credentials = []
+            for c in node.credentials:
+                if (getattr(c, "username", "") == getattr(cred, "username", "")
+                        and getattr(c, "kind", "") == getattr(cred, "kind", "")):
+                    return
+            node.credentials.append(cred)
+        try:
+            from sapmap_findings import emit_finding
+            src = f" (via {source})" if source else ""
+            emit_finding(
+                "HIGH", sid or "?",
+                f"Logon credential captured off the wire: user "
+                f"{getattr(cred, 'username', '?')!r} client "
+                f"{getattr(cred, 'client', '')}{src} — a password-based "
+                f"logon redirected to the rogue ASCS gateway yields a "
+                f"reusable credential with no signing key",
+                attack_capability="lateral.ascs_gw_credential_capture",
+            )
+        except Exception:
+            pass
+
     def get_forged_tickets_for(self, sid: str) -> list:
         """Return tickets issued BY the given SID (i.e., signed by
         that system's SAPSYS.pse).  Includes expired ones — callers

@@ -1492,6 +1492,9 @@ body {
       <div class="write-op ctx-item" data-action="set_attacker_ip" title="Override the attacker IP that 10KBLAZE / betrusted injects into the Gateway trust list.  Only needed when SAPMAP runs behind a SNAT'ing router (VPN / Docker-bridge / off-subnet host) — the auto-detect returns your LOCAL IP, but the GW sees the SNAT'd apparent source IP and the trust check fails even on a vulnerable kernel.  Set this to the IP the TARGET sees you as.">&#128269; Set 10KBLAZE Attacker IP (NAT override)&hellip;</div>
       <div class="write-op ctx-item" data-action="set_gw_source_ip" title="Pin the source IP declared as the GW SAPXPG F_SAP_INIT ncpic_lu (what the gateway's reginfo matches registrations against).  DISTINCT from the 10KBLAZE attacker IP above — that one feeds the MS-betrusted trust list.  Needed when the GW SAPXPG exploit is tunnelled through a SAProuter/NAT: the gateway sees the router's IP as the peer, so the auto-detected LOCAL IP won't match a router-pinned reginfo — F_SAP_INIT silently fails and Step 3 hangs.  Set this to the gateway-visible IP (usually the SAProuter's own IP).  Blank = auto-detect (correct for a direct connection).">&#128272; Set GW Source IP (SAProuter/NAT)&hellip;</div>
       <div class="ctx-item" data-action="exploit_cve_58240_register">&#9889; CVE-2026-58240 — Register Rogue ASCS Gateway</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_start" title="Arm the ASCS_GW capture listener on the advertised rogue port WITHOUT re-firing the write. Read-only w.r.t. the target — it only receives: captured MYSAPSSO2 tickets land in the Tickets panel, captured password logons / hashes in the node credential list. Interception depends on topology (a single-PAS system may have no subscriber to steer traffic through the rogue gateway).">&#127911; Arm ASCS_GW Capture Listener</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_status" title="Show whether the capture listener is running, where it is bound, and how many forwarded frames / MYSAPSSO2 tickets / password logons / hashes it has caught (counts + non-secret metadata only).">&#128269; ASCS_GW Capture Status</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_stop" title="Stop the ASCS_GW capture listener and report final counts.">&#9209; Stop ASCS_GW Capture Listener</div>
       <div class="ctx-item" data-action="exploit_cve_58240_unregister">&#128245; Unregister Rogue ASCS Gateway (cleanup)</div>
       <div class="ctx-item" data-action="create_user_java">&#128100; Create User (Java UME)</div>
       <div class="ctx-item" data-action="exploit_cve_31324_drop">&#128272; CVE-2025-31324 — Drop JSP Webshell</div>
@@ -7797,6 +7800,9 @@ function showCtxMenu(e, sid) {
     'disable_wsrfc':         true,                    // operator config — always offer (PR 5f)
     'check_cve_58240':       isAbapStack,             // MS ASCS_GW rogue reg. (ABAP/dual-stack MS)
     'exploit_cve_58240_register':   hasCve58240Check,      // need check to have flagged opcodes present
+    'exploit_cve_58240_capture_start':  hasCve58240Check,  // arm the capture listener (read-only receiver)
+    'exploit_cve_58240_capture_status': hasCve58240Check,  // inspect listener counters
+    'exploit_cve_58240_capture_stop':   hasCve58240Check,  // stop the capture listener
     'exploit_cve_58240_unregister': hasCve58240Registered, // only after we've actually registered
     'check_cve_6287':        isJavaStack,             // Java-only RECON check
     'check_cve_22536':       isAbapStack || isJavaStack || !!n.is_web_dispatcher,
@@ -8514,6 +8520,9 @@ function showCtxMenu(e, sid) {
     // been established as relevant.
     'check_cve_58240':                !isAbapStack,
     'exploit_cve_58240_register':     !hasCve58240Check,
+    'exploit_cve_58240_capture_start':  !hasCve58240Check,
+    'exploit_cve_58240_capture_status': !hasCve58240Check,
+    'exploit_cve_58240_capture_stop':   !hasCve58240Check,
     'exploit_cve_58240_unregister':   !hasCve58240Registered,
     'analyse_capabilities':       !isAbapStack,
     'set_telnet_override':        !isJavaStack,
@@ -10233,6 +10242,12 @@ async function ctxAction(action) {
     case 'exploit_cve_58240_unregister':
       await api('POST',
         `node/${sid}/exploit_cve_2026_58240_unregister`); break;
+    case 'exploit_cve_58240_capture_start':
+      await api('POST', `node/${sid}/cve_2026_58240_capture_start`); break;
+    case 'exploit_cve_58240_capture_status':
+      await api('GET', `node/${sid}/cve_2026_58240_capture_status`); break;
+    case 'exploit_cve_58240_capture_stop':
+      await api('POST', `node/${sid}/cve_2026_58240_capture_stop`); break;
     case 'check_cve_6287':
       await api('POST', `node/${sid}/check_cve_2020_6287`); break;
     case 'check_cve_22536':
