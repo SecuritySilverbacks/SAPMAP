@@ -37,32 +37,40 @@ def test_opcode_values():
 # ---------------------------------------------------------------------------
 
 def test_logon_payload_layout():
-    """Fixed-struct shape verified live against IDE (9.16 PL75):
-        03 | 00*6 | port_be_2 | host_40 | ip_4 | pid_be_4 → 57 bytes."""
+    """Tag/value grammar reverse-engineered from the 9.16 msg_server binary
+    (MsAscsGwReadPayload):
+        01 <port_int:u32> 02 <port_ext:u32> 03 <pid:u64> 04 <host:16> → 36 B.
+    1-byte tags, big-endian values, no marker/padding."""
     p = mod.build_ascs_gw_logon_payload(
         host="ATTACKER_ROGUE", port=31337, ip="10.0.0.1", pid=42)
-    assert len(p) == 57
-    # 0x03 marker + 6 pad bytes
-    assert p[0] == 0x03
-    assert p[1:7] == b"\x00" * 6
-    # port BE at offset 7-8 — this is the byte range the server echoes
-    # into the broadcast body on a successful registration.
-    assert p[7:9] == struct.pack("!H", 31337)
-    # 40-byte hostname field, zero-padded
-    assert p[9:9 + 14] == b"ATTACKER_ROGUE"
-    assert p[9 + 14:49] == b"\x00" * 26
-    # IPv4 network order
-    assert p[49:53] == socket.inet_aton("10.0.0.1")
-    # PID big-endian uint32
-    assert p[53:57] == struct.pack("!I", 42)
+    assert len(p) == 36
+    # tag 01: port int (u32 BE), advertised as both int and ext
+    assert p[0] == 0x01
+    assert p[1:5] == struct.pack("!I", 31337)
+    # tag 02: port ext (u32 BE)
+    assert p[5] == 0x02
+    assert p[6:10] == struct.pack("!I", 31337)
+    # tag 03: PID (u64 BE)
+    assert p[10] == 0x03
+    assert p[11:19] == struct.pack("!Q", 42)
+    # tag 04: host as 16-byte IPv4-mapped IPv6 (::ffff:10.0.0.1)
+    assert p[19] == 0x04
+    assert p[20:36] == b"\x00" * 10 + b"\xff\xff" + socket.inet_aton("10.0.0.1")
+    # the hostname string argument is legacy / ignored (host is the IP)
+    assert b"ATTACKER_ROGUE" not in p
 
 
-def test_logon_payload_truncates_long_hostname():
-    """40-byte host field truncates anything longer."""
-    long_name = "A" * 200
-    p = mod.build_ascs_gw_logon_payload(long_name, 1234)
-    assert len(p) == 57
-    assert p[9:49] == b"A" * 40   # exactly 40 bytes of A
+def test_logon_payload_roundtrips_through_status_parser():
+    """A payload's port/pid/host survive the server's own serialization,
+    mirroring the live STATUS body captured on a 9.16 target."""
+    body = bytes.fromhex(
+        "0300000000000013370100007a690200007a69"
+        "0400000000000000000000ffffc0000201" + "00")
+    f = mod.parse_ascs_gw_status_body(body)
+    assert f["port_int"] == 31337
+    assert f["port_ext"] == 31337
+    assert f["pid"] == 0x1337
+    assert f["host_ip"] == "192.0.2.1"  # RFC 5737 TEST-NET-1
 
 
 # ---------------------------------------------------------------------------
