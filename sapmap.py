@@ -230,6 +230,15 @@ def main():
                         help="Fast scan mode (default)")
     parser.add_argument("--deep", action="store_true",
                         help="Deep scan mode (full SAPology)")
+    parser.add_argument("--no-tls-pqc", dest="tls_pqc_sweep",
+                        action="store_false", default=True,
+                        help="Skip the end-of-scan TLS 1.3 / post-quantum "
+                             "posture sweep (issue #381).  By default, after "
+                             "the scan maps open ports, every open TLS port is "
+                             "probed for its negotiated key-exchange group + "
+                             "cert curve (harvest-now-decrypt-later exposure); "
+                             "pass this for a quieter scan with no extra TLS "
+                             "handshakes.")
     # ------------------------------------------------------------------
     # Opt-in exhaustive sweep (issue #321)
     # ------------------------------------------------------------------
@@ -864,6 +873,15 @@ def _cli_scan(api, args):
 
     for node in nodes:
         api.state.add_node(node)
+
+    # End-of-scan TLS 1.3 / post-quantum posture sweep (#381) — default-on;
+    # --no-tls-pqc skips it.  Only probes ports the scan confirmed open.
+    if getattr(args, "tls_pqc_sweep", True):
+        try:
+            from sap_tls_pq_probe import sweep_tls_pq_posture
+            sweep_tls_pq_posture(api.state)
+        except Exception as e:
+            print(f"[!] TLS/PQC sweep skipped — {type(e).__name__}: {e}")
 
     # Print summary
     stats = api.state.stats()

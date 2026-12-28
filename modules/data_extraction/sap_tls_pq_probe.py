@@ -847,3 +847,89 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 emitted.append(rec)
 
     return emitted
+
+
+def sweep_tls_pq_posture(state, *, cancel_event=None, saprouter=None,
+                         max_workers: int = 8, timeout: float = 4.0,
+                         probe=None) -> dict:
+    """End-of-scan TLS 1.3 / post-quantum posture sweep (issue #381).
+
+    Probes every **confirmed-open** TLS port on every discovered SAP node — the
+    ports already live in each node's ``instances[].ports`` because the scan
+    found them open, so no closed/filtered port is ever touched and there are
+    no timeout stalls.  Reuses :func:`integrate_tls_pq_posture` per node (stamps
+    ``node.tls_posture``, emits findings, writes 0600 loot) and runs those
+    **in parallel across systems**, honouring ``cancel_event``.  Default-on in
+    a scan; the operator opts out via the scan option ``tls_pqc_sweep=False`` /
+    the CLI ``--no-tls-pqc``.  Never raises.  Returns a summary dict.
+
+    ``state`` may be a SAPMAPState (its ``.nodes`` are swept) or an iterable of
+    nodes.  ``probe`` is injectable for tests.
+    """
+    try:
+        if hasattr(state, "nodes"):
+            nodes = list((getattr(state, "nodes", None) or {}).values())
+        else:
+            nodes = list(state or [])
+    except Exception:
+        return {"systems": 0, "ports": 0, "pq_ready": 0, "weak": 0, "reachable": 0}
+
+    targets = [(n, _node_tls_ports(n)) for n in nodes]
+    targets = [(n, ports) for n, ports in targets if ports]
+    if not targets:
+        return {"systems": 0, "ports": 0, "pq_ready": 0, "weak": 0, "reachable": 0}
+
+    total_ports = sum(len(ports) for _, ports in targets)
+    t0 = time.monotonic()
+    print(f"[*] TLS/PQC sweep: probing {total_ports} TLS endpoint(s) across "
+          f"{len(targets)} system(s) in parallel (max {max_workers}) ...")
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _one(node):
+        if cancel_event is not None and cancel_event.is_set():
+            return node, 0
+        try:
+            res = integrate_tls_pq_posture(node, state if hasattr(state, "nodes") else None,
+                                           probe=probe, saprouter=saprouter,
+                                           timeout=timeout)
+            return node, len(res or {})
+        except Exception as e:   # defence in depth — integrate never raises
+            print(f"[!] TLS/PQC sweep: {getattr(node, 'sid', '?')} — "
+                  f"{type(e).__name__}: {e}")
+            return node, 0
+
+    done_sys = done_ports = 0
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(targets)))) as ex:
+        futs = [ex.submit(_one, n) for n, _ in targets]
+        for fut in as_completed(futs):
+            if cancel_event is not None and cancel_event.is_set():
+                print("[#] TLS/PQC sweep cancelled by operator.")
+                break
+            try:
+                _node, k = fut.result()
+            except Exception:
+                continue
+            done_sys += 1
+            done_ports += k
+            print(f"[*] TLS/PQC sweep progress — {done_sys}/{len(targets)} "
+                  f"system(s), {done_ports}/{total_ports} endpoint(s) probed")
+
+    pq = weak = reach = 0
+    for n, _ in targets:
+        for key, p in (getattr(n, "tls_posture", None) or {}).items():
+            if not isinstance(p, dict) or not p.get("reachable"):
+                continue
+            reach += 1
+            if p.get("pq_hybrid"):
+                pq += 1
+            elif (p.get("tls13_capable") or p.get("tls13_proven_absent")
+                  or p.get("classification") in (CLASS_LEGACY, CLASS_TLS12_ONLY,
+                                                  CLASS_CLASSICAL)):
+                weak += 1
+    dt = time.monotonic() - t0
+    print(f"[+] TLS/PQC sweep done — {total_ports} endpoint(s) across "
+          f"{len(targets)} system(s) in {dt:.1f}s; {pq} PQ-ready, "
+          f"{weak} weak / no-PQ, {reach} reachable; loot → loot/tls_pqc/")
+    return {"systems": len(targets), "ports": total_ports,
+            "pq_ready": pq, "weak": weak, "reachable": reach}

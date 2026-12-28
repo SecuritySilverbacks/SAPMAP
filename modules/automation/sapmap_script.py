@@ -370,6 +370,11 @@ def _map_step(step: dict) -> tuple:
         if "all_ports_timeout" in step:
             body["all_ports_timeout"] = float(
                 step.get("all_ports_timeout", 1.0))
+        # #381 — the end-of-scan TLS/PQC posture sweep is ON by default; a
+        # scenario can opt out per scan with ``tls_pqc_sweep: false``.  Emitted
+        # only when the YAML carries it, so existing scenarios are unchanged.
+        if "tls_pqc_sweep" in step:
+            body["tls_pqc_sweep"] = bool(step.get("tls_pqc_sweep", True))
         return ("POST", "/api/scan/start", body, True)
 
     if action == "impact_show":

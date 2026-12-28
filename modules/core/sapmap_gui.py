@@ -3126,6 +3126,19 @@ class SAPMAPApi:
                 self._print_scan_summary(t0, n_nodes_before, f_before_cursor,
                                          outcome="cancelled")
             else:
+                # End-of-scan TLS 1.3 / post-quantum posture sweep (#381) —
+                # default-on; opt out with the scan option tls_pqc_sweep=False
+                # (Advanced → "TLS/PQC posture sweep") / CLI --no-tls-pqc.  Runs
+                # only over ports the scan confirmed open, in parallel across
+                # systems, and honours the cancel event.
+                if config.get("tls_pqc_sweep", True) and not self.cancel_event.is_set():
+                    try:
+                        from sap_tls_pq_probe import sweep_tls_pq_posture
+                        sweep_tls_pq_posture(self.state,
+                                             cancel_event=self.cancel_event)
+                    except Exception as e:
+                        print(f"[!] TLS/PQC sweep skipped — "
+                              f"{type(e).__name__}: {e}")
                 self.scan_state = "complete"
                 self._print_scan_summary(t0, n_nodes_before, f_before_cursor,
                                          outcome="complete")
