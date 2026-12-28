@@ -708,6 +708,16 @@ class AbapTelemetryProfile:
 # SAPNode — a system on the map
 # ---------------------------------------------------------------------------
 
+def _tls_posture_key(k):
+    """Coerce a JSON-stringified port key back to int, tolerating a
+    malformed state file (a non-numeric key is kept verbatim rather than
+    breaking the whole load)."""
+    try:
+        return int(k)
+    except (TypeError, ValueError):
+        return k
+
+
 @dataclass
 class SAPNode:
     """An SAP system discovered and plotted on the SAPMAP."""
@@ -1303,6 +1313,13 @@ class SAPNode:
     # state-file-safe summary.  Round-trip pinned by
     # tests/test_sicf_enum_322.py::test_state_backward_compat_322.
     webservice_scan: dict = field(default_factory=dict)
+    # Per-port TLS / post-quantum posture from the unauthenticated
+    # ClientHello+HRR probe (issue #381).  Keyed by port int; each value is a
+    # probe_tls_pq() result dict {tls_version, negotiated_group, group_name,
+    # pq_hybrid, cert_curve, cert_sig_alg, classification, ...}.  Distinct
+    # from the SCC-style single-handshake fingerprint — this records the
+    # NEGOTIATED key-exchange group (the PQ-readiness axis) per endpoint.
+    tls_posture: dict = field(default_factory=dict)
 
     # Computed helpers
     def has_access(self) -> bool:
@@ -1799,6 +1816,7 @@ class SAPNode:
             "logon_banner_findings": list(
                 self.logon_banner_findings or []),
             "webservice_scan": dict(self.webservice_scan or {}),
+            "tls_posture": {str(k): v for k, v in (self.tls_posture or {}).items()},
             "suppressed_instance_nrs": sorted(
                 self.suppressed_instance_nrs or set()),
             "suppressed_instance_cache": self._suppressed_cache_to_dict(),
@@ -1992,6 +2010,8 @@ class SAPNode:
             logon_banner_findings=list(
                 d.get("logon_banner_findings", []) or []),
             webservice_scan=dict(d.get("webservice_scan", {}) or {}),
+            tls_posture={_tls_posture_key(k): v
+                         for k, v in (d.get("tls_posture", {}) or {}).items()},
             suppressed_instance_nrs=set(
                 cls._norm_inst_nr(x)
                 for x in (d.get("suppressed_instance_nrs", []) or [])),
