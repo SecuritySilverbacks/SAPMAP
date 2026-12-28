@@ -5652,8 +5652,11 @@ def _html_tls_posture_section(state: SAPMAPState) -> str:
                 verdict, color = "No TLS 1.3 (Host Agent — expected)", "#6b7280"
             elif e.get("tls13_capable"):
                 verdict, color = "Classical only — no PQ", "#9a6700"; n_weak += 1
-            else:
+            elif e.get("tls13_proven_absent"):
                 verdict, color = "No TLS 1.3 — no PQ", "#9a6700"; n_weak += 1
+            else:
+                # (a) impaired + (b) floored below 1.3 → cannot prove no 1.3.
+                verdict, color = "TLS 1.3 unconfirmed", "#6b7280"
             cert = e.get("cert_curve") or ""
             cert_cell = (_hesc(cert) + (" &#9888;" if e.get("cert_weak_curve") else "")
                          ) if cert else "—"

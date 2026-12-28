@@ -7485,12 +7485,8 @@ function getSuggestedActions(n, sid) {
       && (n.secstore_entries || []).some(e => e && e.category === 'soap_consumer')
       && !(n.soap_consumer_bindings || []).length)
     suggestions.push({icon: '🧭', label: 'Resolve SOAP Endpoints', action: 'resolve_soap_bindings'});
-  // Issue #381 — a TLS-capable node whose post-quantum posture is unknown.
-  if ((n.instances || []).some(i => Object.values(i.ports || {}).some(s =>
-        s === 'icm_https' || s === 'wd_https' || s === 'j2ee_https' ||
-        s === 'sapstartsrv_s' || s === 'saphost_https'))
-      && !Object.keys(n.tls_posture || {}).length)
-    suggestions.push({icon: '🔐', label: 'Check TLS/PQC Posture', action: 'check_tls_posture'});
+  // Issue #381 — the TLS/PQC posture probe stays available in the Scanning
+  // submenu but is intentionally NOT surfaced as a recommended next step.
   if (isJava && (hasCve31324 || hasGw) && !n.java_secstore_checked)
     suggestions.push({icon: '🔐', label: 'Extract Java Hashes', action: 'download_hashes'});
   if (isJava && (hasCve31324 || hasGw || (n.created_users || []).some(u => (u.method||'').toLowerCase().indexOf('java') === 0)))
@@ -13266,7 +13262,9 @@ function showDetails(sid, opts) {
         if (cls === 'pq_hybrid') { color = '#3fb950'; note = grp + ' — PQ hybrid'; }
         else if (cls === 'legacy_tls') { color = '#f85149'; anyWeak = true; note = ver + ' (legacy)'; }
         else if (e.service === 'saphost_https' && !e.tls13_capable) { color = '#8b949e'; note = ver + ' — Host Agent (no TLS 1.3 expected)'; }
-        else if (cls === 'classical' || cls === 'tls12_only') { color = '#d29922'; anyWeak = true; note = (e.tls13_capable ? grp + ' — classical only (no PQ)' : ver + ' — no TLS 1.3 (no PQ)'); }
+        else if (e.tls13_capable) { color = '#d29922'; anyWeak = true; note = grp + ' — classical only (no PQ)'; }
+        else if (e.tls13_proven_absent) { color = '#d29922'; anyWeak = true; note = ver + ' — no TLS 1.3 (no PQ)'; }
+        else if (cls === 'classical' || cls === 'tls12_only') { color = '#8b949e'; note = ver + ' — TLS 1.3 unconfirmed'; }
         const certRow = e.cert_curve
           ? ' · cert ' + escHtml(e.cert_curve) + (e.cert_weak_curve ? ' &#9888;' : '')
           : '';

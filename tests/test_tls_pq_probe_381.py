@@ -26,7 +26,8 @@ import sap_tls_pq_probe as tp
 # ---------------------------------------------------------------------------
 
 def _server_hello(selected_group, *, hrr=False, selected_version=0x0304,
-                  with_keyshare=True, keyshare_has_kx=False):
+                  with_keyshare=True, keyshare_has_kx=False,
+                  legacy_version=0x0303):
     random = tp._HRR_RANDOM if hrr else bytes(32)
     exts = b""
     if selected_version is not None:
@@ -37,7 +38,7 @@ def _server_hello(selected_group, *, hrr=False, selected_version=0x0304,
         else:                                                     # HRR: bare group
             ks = struct.pack(">H", selected_group)
         exts += struct.pack(">HH", 0x0033, len(ks)) + ks
-    body = (struct.pack(">H", 0x0303) + random
+    body = (struct.pack(">H", legacy_version) + random
             + struct.pack(">B", 0)                 # session_id_len 0
             + struct.pack(">H", 0x1301)            # cipher_suite
             + struct.pack(">B", 0)                 # compression
@@ -132,6 +133,24 @@ def test_parse_alert_is_not_error():
     assert out["alert"] == 40
     assert out["negotiated_group"] == -1
     assert not out["is_serverhello"]
+
+
+@pytest.mark.parametrize("legacy_code,expected", [
+    (0x0301, "TLSv1"), (0x0302, "TLSv1.1"), (0x0300, "SSLv3"), (0x0303, "TLSv1.2"),
+])
+def test_parse_legacy_serverhello_from_legacy_version(legacy_code, expected):
+    # A pre-1.3 ServerHello carries no supported_versions ext; the negotiated
+    # version comes from the ServerHello legacy_version field.  This is what
+    # lets _classify fire CLASS_LEGACY for a genuine TLS 1.0/1.1 endpoint.
+    sh = _server_hello(0x0017, selected_version=None, with_keyshare=False,
+                       legacy_version=legacy_code)
+    out = tp.parse_server_response(sh)
+    assert out["is_serverhello"] and out["tls_version"] == expected
+
+
+def test_legacy_version_classifies_as_legacy():
+    assert tp._classify({"reachable": True, "tls_version": "TLSv1"}) == tp.CLASS_LEGACY
+    assert tp._classify({"reachable": True, "tls_version": "TLSv1.1"}) == tp.CLASS_LEGACY
 
 
 def test_parse_empty_and_garbage_are_safe():
@@ -229,3 +248,116 @@ def test_tls_posture_absent_key_defaults_empty():
     d = SAPNode(sid="S4H").to_dict()
     del d["tls_posture"]
     assert SAPNode.from_dict(d).tls_posture == {}
+
+
+# ---------------------------------------------------------------------------
+# probe_tls_pq two-connection orchestration (the floor-not-ceiling fixes).
+# Connection (a) is the HRR oracle; connection (b) is the ordinary handshake.
+# ---------------------------------------------------------------------------
+
+class _FakeSock:
+    def sendall(self, *a):
+        pass
+
+    def close(self):
+        pass
+
+    def settimeout(self, *a):
+        pass
+
+
+def _patch_conns(monkeypatch, *, a_resp, b_cert):
+    monkeypatch.setattr(tp, "_open_raw_socket", lambda *a, **k: _FakeSock())
+    monkeypatch.setattr(tp, "_read_handshake_response", lambda *a, **k: a_resp)
+    monkeypatch.setattr(tp, "_cert_handshake", lambda *a, **k: b_cert)
+
+
+def test_probe_b_handshake_tls13_is_authoritative(monkeypatch):
+    # (a) dropped by a middlebox/WebDispatcher, but the ordinary handshake (b)
+    # negotiates TLS 1.3 → tls13_capable MUST be true, NOT a false "no 1.3".
+    _patch_conns(monkeypatch, a_resp=b"",
+                 b_cert={"handshake_version": "TLSv1.3",
+                         "cipher": "TLS_AES_256_GCM_SHA384",
+                         "cert_curve": "", "cert_sig_alg": "", "cert_sha256": "ab"})
+    out = tp.probe_tls_pq("hardened-icm", 44300)
+    assert out["reachable"] is True
+    assert out["tls13_capable"] is True
+    assert out["tls13_proven_absent"] is False
+    assert out["tls_version"] == "TLSv1.3"
+    assert out["classification"] == tp.CLASS_CLASSICAL
+
+
+def test_probe_conclusive_tls12_is_proven_absent(monkeypatch):
+    # (a) answered with a 1.2 ServerHello (no supported_versions) → we PROVED
+    # the endpoint declined our TLS-1.3-only hello.
+    sh12 = _server_hello(0x0017, selected_version=None, with_keyshare=False,
+                         legacy_version=0x0303)
+    _patch_conns(monkeypatch, a_resp=sh12,
+                 b_cert={"handshake_version": "TLSv1.2",
+                         "cipher": "ECDHE-RSA-AES256-GCM-SHA384", "cert_sha256": "ab"})
+    out = tp.probe_tls_pq("srv", 44300)
+    assert out["serverhello"] is True
+    assert out["tls13_capable"] is False
+    assert out["tls13_proven_absent"] is True
+    assert out["tls_version"] == "TLSv1.2"
+    assert out["classification"] == tp.CLASS_TLS12_ONLY
+
+
+def test_probe_impaired_a_tls12_b_is_unconfirmed(monkeypatch):
+    # (a) gave no usable answer and (b) floored to 1.2 → we canNOT prove the
+    # endpoint lacks 1.3: tls13_proven_absent stays False (floor-not-ceiling).
+    _patch_conns(monkeypatch, a_resp=b"",
+                 b_cert={"handshake_version": "TLSv1.2",
+                         "cipher": "ECDHE-RSA-AES256-GCM-SHA384", "cert_sha256": "ab"})
+    out = tp.probe_tls_pq("srv", 44300)
+    assert out["reachable"] is True
+    assert out["serverhello"] is False
+    assert out["tls13_capable"] is False
+    assert out["tls13_proven_absent"] is False
+    assert out["tls_version"] == "TLSv1.2"
+    assert out["classification"] == tp.CLASS_TLS12_ONLY
+
+
+def test_cert_handshake_bounded_by_total_deadline(monkeypatch):
+    # A slow-drip target that always WantReads must NOT hang: the handshake is
+    # bounded by a total monotonic deadline, after which it gives up safely.
+    import ssl as _ssl
+
+    class _FakeTLS:
+        def setblocking(self, *a):
+            pass
+
+        def do_handshake(self):
+            raise _ssl.SSLWantReadError()
+
+        def version(self):
+            return ""
+
+        def cipher(self):
+            return None
+
+        def getpeercert(self, binary_form=False):
+            return b""
+
+        def close(self):
+            pass
+
+        def fileno(self):
+            return -1
+
+    fake = _FakeTLS()
+
+    class _Ctx:
+        check_hostname = True
+        verify_mode = None
+
+        def wrap_socket(self, sock, server_hostname=None, do_handshake_on_connect=True):
+            return fake
+
+    monkeypatch.setattr(tp, "_open_raw_socket", lambda *a, **k: fake)
+    monkeypatch.setattr(tp.ssl, "create_default_context", lambda: _Ctx())
+    monkeypatch.setattr(tp.select, "select", lambda r, w, x, t: ([], [], []))
+    clock = iter([0.0, 100.0])          # deadline=1.0; next monotonic jumps past it
+    monkeypatch.setattr(tp.time, "monotonic", lambda: next(clock, 200.0))
+    out = tp._cert_handshake("h", 443, 1.0, "", False)   # must return, not hang
+    assert out["handshake_version"] == ""

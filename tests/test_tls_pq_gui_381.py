@@ -66,9 +66,15 @@ def test_ctx_action_dispatch(html):
     assert "node/${sid}/check_tls_posture" in html
 
 
-def test_detail_panel_and_suggestion(html):
+def test_detail_panel_present(html):
     assert "Re-probe TLS/PQC" in html                 # detail-panel block
-    assert "label: 'Check TLS/PQC Posture'" in html   # suggested-next
+
+
+def test_tls_posture_is_not_a_suggested_next_step(html):
+    # Operator preference: the TLS/PQC probe stays in the Scanning submenu but
+    # must NOT be pushed as a recommended next step.
+    assert "label: 'Check TLS/PQC Posture'" not in html
+    assert "action: 'check_tls_posture'" not in html
 
 
 def test_label_has_no_cve_token(html):
