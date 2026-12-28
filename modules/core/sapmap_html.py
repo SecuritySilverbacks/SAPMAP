@@ -13244,15 +13244,32 @@ function showDetails(sid, opts) {
       // TLS / post-quantum posture (issue #381) — per-port key-exchange
       // group + cert curve from the unauthenticated ClientHello+HRR probe.
       const posture = n.tls_posture || {};
-      const ports = Object.keys(posture);
-      if (!ports.length) return '';
+      const keys = Object.keys(posture);
+      if (!keys.length) return '';
       const sid = n.sid;
+      // #381 PR6: posture is keyed by (host, port) so an HA pair sharing a
+      // TLS port across two hosts keeps both.  Read port/host from the entry
+      // (new), falling back to parsing the key for a pre-PR6 bare-int state.
+      const pPort = (k, e) => {
+        if (e && e.port != null) return Number(e.port);
+        const s = String(k), i = s.lastIndexOf(':');
+        return Number(i >= 0 ? s.slice(i + 1) : s);
+      };
+      const pHost = (k, e) => {
+        if (e && e.host) return String(e.host);
+        const s = String(k), i = s.lastIndexOf(':');
+        return i >= 0 ? s.slice(0, i) : '';
+      };
       let anyWeak = false;
       let rows = '';
-      ports.sort((a, b) => Number(a) - Number(b)).forEach(p => {
-        const e = posture[p] || {};
+      keys.sort((a, b) => (pPort(a, posture[a]) - pPort(b, posture[b])) ||
+                          pHost(a, posture[a]).localeCompare(pHost(b, posture[b])))
+          .forEach(k => {
+        const e = posture[k] || {};
+        const port = pPort(k, e), host = pHost(k, e);
+        const loc = host ? host + ':' + port : String(port);
         if (!e.reachable) {
-          rows += '<div class="detail-row"><span class="detail-key">' + escHtml(String(p)) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="color:#8b949e">unreachable</span></div>';
+          rows += '<div class="detail-row"><span class="detail-key">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="color:#8b949e">unreachable</span></div>';
           return;
         }
         const cls = e.classification || '';
@@ -13268,7 +13285,7 @@ function showDetails(sid, opts) {
         const certRow = e.cert_curve
           ? ' · cert ' + escHtml(e.cert_curve) + (e.cert_weak_curve ? ' &#9888;' : '')
           : '';
-        rows += '<div class="detail-row"><span class="detail-key" title="Negotiated TLS version + key-exchange group (and certificate curve) on this port.">' + escHtml(String(p)) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:' + color + '">' + escHtml(ver) + ' · ' + escHtml(note) + certRow + '</span></div>';
+        rows += '<div class="detail-row"><span class="detail-key" title="Negotiated TLS version + key-exchange group (and certificate curve) on this host:port.">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:' + color + '">' + escHtml(ver) + ' · ' + escHtml(note) + certRow + '</span></div>';
       });
       const title = anyWeak
         ? '&#128274; TLS / post-quantum posture: review'
