@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import select
 import socket
 import ssl
 import stat
@@ -161,7 +162,14 @@ def _open_raw_socket(host: str, port: int, timeout: float,
         return connect_through_saprouter(route, timeout=timeout, talk_mode=1)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
-    sock.connect((host, port))
+    try:
+        sock.connect((host, port))
+    except Exception:
+        try:
+            sock.close()   # don't orphan the fd on a failed connect
+        except Exception:
+            pass
+        raise
     return sock
 
 
@@ -247,6 +255,7 @@ def parse_server_response(data: bytes) -> dict:
     out = {
         "tls_version": "", "selected_version": 0, "negotiated_group": -1,
         "hrr": False, "alert": None, "is_serverhello": False,
+        "legacy_version": 0,
     }
     if not data or len(data) < 5:
         return out
@@ -271,6 +280,8 @@ def parse_server_response(data: bytes) -> dict:
         hs_len = int.from_bytes(payload[1:4], "big")
         body = payload[4:4 + hs_len]
         # legacy_version(2) random(32) session_id_len(1)+sid cipher(2) comp(1)
+        if len(body) >= 2:
+            out["legacy_version"] = struct.unpack(">H", body[0:2])[0]
         random = body[2:34]
         out["hrr"] = (random == _HRR_RANDOM)
         i = 34
@@ -297,6 +308,15 @@ def parse_server_response(data: bytes) -> dict:
         out["tls_version"] = "TLSv1.3"
     elif sv == 0x0303:
         out["tls_version"] = "TLSv1.2"
+    elif out["is_serverhello"]:
+        # No supported_versions extension → a pre-1.3 server that negotiated
+        # down; the chosen version is the ServerHello legacy_version field.
+        # This is what makes a genuine TLS 1.0/1.1 endpoint classifiable as
+        # CLASS_LEGACY instead of silently bucketing as "no TLS 1.3".
+        out["tls_version"] = {
+            0x0300: "SSLv3", 0x0301: "TLSv1",
+            0x0302: "TLSv1.1", 0x0303: "TLSv1.2",
+        }.get(out["legacy_version"], out["tls_version"])
     return out
 
 
@@ -363,7 +383,29 @@ def _cert_handshake(host: str, port: int, timeout: float, saprouter: str,
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         server_hostname = host if host and not _is_ip_literal(host) else None
-        ssock = ctx.wrap_socket(sock, server_hostname=server_hostname)
+        ssock = ctx.wrap_socket(sock, server_hostname=server_hostname,
+                                do_handshake_on_connect=False)
+        # Drive the handshake against a TOTAL monotonic deadline.  settimeout
+        # bounds each individual recv, not the whole handshake, so a hostile
+        # target that dribbles handshake bytes just under the per-recv timeout
+        # could otherwise keep ctx.wrap_socket running indefinitely and stall
+        # the node's sequential posture scan.  Mirrors _read_handshake_response.
+        ssock.setblocking(False)
+        _deadline = time.monotonic() + timeout
+        while True:
+            try:
+                ssock.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                _rem = _deadline - time.monotonic()
+                if _rem <= 0:
+                    raise socket.timeout("tls handshake deadline exceeded")
+                select.select([ssock], [], [], _rem)
+            except ssl.SSLWantWriteError:
+                _rem = _deadline - time.monotonic()
+                if _rem <= 0:
+                    raise socket.timeout("tls handshake deadline exceeded")
+                select.select([], [ssock], [], _rem)
         try:
             out["handshake_version"] = ssock.version() or ""
         except Exception:
@@ -401,6 +443,8 @@ def probe_tls_pq(host: str, port: int, *, saprouter: str = "",
         "reachable": False,
         "tls_version": "",
         "tls13_capable": False,
+        "serverhello": False,
+        "tls13_proven_absent": False,
         "negotiated_group": -1,
         "group_name": "",
         "pq_hybrid": False,
@@ -436,6 +480,7 @@ def probe_tls_pq(host: str, port: int, *, saprouter: str = "",
             if parsed["tls_version"]:
                 out["tls_version"] = parsed["tls_version"]
             out["tls13_capable"] = (parsed["selected_version"] == 0x0304)
+            out["serverhello"] = parsed["is_serverhello"]
             grp = parsed["negotiated_group"]
             if grp >= 0:
                 out["negotiated_group"] = grp
@@ -464,6 +509,21 @@ def probe_tls_pq(host: str, port: int, *, saprouter: str = "",
     # fill a blank, never to override the 1.3-capability proof from (a).
     if not out["tls_version"] and cert.get("handshake_version"):
         out["tls_version"] = cert["handshake_version"]
+    # A COMPLETED TLS 1.3 handshake (connection b) is itself authoritative
+    # proof of 1.3 capability — honour it when the HRR oracle (a) was dropped
+    # or filtered (e.g. a middlebox / WebDispatcher that rejects the
+    # nonstandard empty-key_share ClientHello).  Without this the flag/report/
+    # GUI, which gate on tls13_capable, would print the self-contradictory
+    # "does not support TLS 1.3 (negotiated TLSv1.3)".
+    if cert.get("handshake_version") == "TLSv1.3":
+        out["tls13_capable"] = True
+    # "No TLS 1.3" is PROVEN only when connection (a) actively answered our
+    # TLS-1.3-only ClientHello without negotiating 1.3 (a lower ServerHello or
+    # an alert).  If (a) was merely dropped/filtered and (b) floored below 1.3,
+    # 1.3 is UNCONFIRMED, not absent — the floor-not-ceiling invariant.
+    out["tls13_proven_absent"] = bool(
+        (out["serverhello"] or out["alert"] is not None)
+        and not out["tls13_capable"])
     # A P-256 leaf public key is in NSA scope regardless of who signed it:
     # gate on the leaf key's own curve, NOT the CA's signature algorithm (a
     # P-256 EC leaf signed by an RSA CA — e.g. google.com — is still a
@@ -536,6 +596,15 @@ def _node_tls_ports(node) -> list:
     seen: dict = {}
     for inst in getattr(node, "instances", None) or []:
         for p, label in (getattr(inst, "ports", None) or {}).items():
+            # The scanner stores some port labels as dicts (e.g. a restored
+            # gateway: {"service": "gateway", "instance_nr": "00"}); coerce to
+            # the service string before the frozenset membership test, which
+            # would otherwise raise TypeError on an unhashable dict and skip
+            # every TLS port on the node.  Mirrors _icm_candidates.
+            if isinstance(label, dict):
+                label = label.get("service", "") or ""
+            if not isinstance(label, str):
+                continue
             if label in _TLS_SERVICE_LABELS:
                 try:
                     seen.setdefault(int(p), label)
@@ -656,20 +725,39 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
                 meta={"port": port, "service": label, "group": grp,
                       "tls_version": ver, "tls13": True})
-        else:
-            # Our ClientHello offered ONLY TLS 1.3; a non-1.3 answer proves the
-            # endpoint cannot do 1.3 (not a floor observation) → no PQ KEX.
+        elif p.get("tls13_proven_absent"):
+            # Connection (a) actively answered our TLS-1.3-only ClientHello
+            # without negotiating 1.3 (a lower ServerHello or an alert) — proof,
+            # not a floor observation → no PQ key exchange is possible.
             rec = emit_finding(
                 "MEDIUM", sid,
-                f"Endpoint on {where} does not support TLS 1.3 (negotiated "
-                f"{ver}) — TLS 1.2 cannot carry a post-quantum key exchange, "
-                f"so recorded traffic has zero harvest-now-decrypt-later "
-                f"protection.  Upgrade to a kernel/CommonCryptoLib that does "
-                f"TLS 1.3 (AS ABAP: ABAP Platform 2023 / Kernel 7.93 PL84+ / "
-                f"CCL 8.5.55+).",
+                f"Endpoint on {where} did not establish TLS 1.3 (observed "
+                f"{ver}) when offered a TLS-1.3-only handshake — TLS 1.2 "
+                f"cannot carry a post-quantum key exchange, so recorded "
+                f"traffic has zero harvest-now-decrypt-later protection.  "
+                f"Upgrade to a kernel/CommonCryptoLib that does TLS 1.3 (AS "
+                f"ABAP: ABAP Platform 2023 / Kernel 7.93 PL84+ / CCL 8.5.55+).",
                 ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
                 meta={"port": port, "service": label, "tls_version": ver,
                       "tls13": False})
+        else:
+            # Connection (a) gave no usable answer and the fallback handshake
+            # floored below 1.3.  We canNOT prove the endpoint lacks TLS 1.3
+            # (a middlebox may have dropped our empty-key_share ClientHello, or
+            # the local OpenSSL lacks 1.3) — floor-not-ceiling: report it as
+            # unconfirmed rather than asserting "no HNDL protection".
+            rec = emit_finding(
+                "INFO", sid,
+                f"TLS 1.3 support on {where} could not be confirmed — the "
+                f"TLS-1.3-only probe got no usable answer and a fallback "
+                f"handshake negotiated {ver}.  Re-probe directly, or check a "
+                f"middlebox / SAP Web Dispatcher in front; if the endpoint is "
+                f"genuinely TLS 1.2-only it has no harvest-now-decrypt-later "
+                f"protection.",
+                ref="tls.tls13_unconfirmed",
+                attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "tls_version": ver,
+                      "tls13": False, "indeterminate": True})
         if rec:
             emitted.append(rec)
 

@@ -72,15 +72,33 @@ def test_tls13_classical_only_is_medium_no_pq():
 
 
 def test_tls12_only_is_medium_no_pq():
+    # A CONCLUSIVELY-probed 1.2 endpoint: connection (a) answered our 1.3-only
+    # hello without 1.3 (tls13_proven_absent), so "no TLS 1.3" is proof.
     clear_findings()
     n = _node_with_posture(44300, {
         "reachable": True, "service": "icm_https", "tls_version": "TLSv1.2",
-        "tls13_capable": False, "pq_hybrid": False,
+        "tls13_capable": False, "tls13_proven_absent": True, "pq_hybrid": False,
         "classification": tp.CLASS_TLS12_ONLY})
     tp.flag_tls_pq_posture(n)
     f = [x for x in snapshot() if x.get("ref") == "tls.no_pq_hybrid"]
     assert len(f) == 1 and f[0]["severity"] == "MEDIUM"
     assert f[0]["meta"]["tls13"] is False
+
+
+def test_tls13_unconfirmed_is_info_not_definite(monkeypatch):
+    # (a) was dropped/filtered and (b) floored to 1.2: we cannot PROVE the
+    # endpoint lacks 1.3 → an INFO "unconfirmed", NOT a MEDIUM "no PQ".
+    clear_findings()
+    n = _node_with_posture(44300, {
+        "reachable": True, "service": "icm_https", "tls_version": "TLSv1.2",
+        "tls13_capable": False, "tls13_proven_absent": False, "pq_hybrid": False,
+        "classification": tp.CLASS_TLS12_ONLY})
+    tp.flag_tls_pq_posture(n)
+    refs = _refs()
+    assert "tls.tls13_unconfirmed" in refs
+    assert "tls.no_pq_hybrid" not in refs
+    unc = [f for f in snapshot() if f.get("ref") == "tls.tls13_unconfirmed"]
+    assert unc[0]["severity"] == "INFO" and unc[0]["meta"]["indeterminate"] is True
 
 
 def test_host_agent_tls12_is_expected_not_misconfig():
@@ -167,6 +185,20 @@ def test_node_tls_ports_selects_only_tls_labels():
                                 ports={44300: "icm_https", 3200: "dispatcher",
                                        50014: "sapstartsrv_s", 8000: "icm_http"})]
     ports = tp._node_tls_ports(n)
+    assert ports == [(44300, "icm_https"), (50014, "sapstartsrv_s")]
+
+
+def test_node_tls_ports_tolerates_dict_labels():
+    # The scanner stores some port labels as dicts (restored gateway, etc.);
+    # `dict in frozenset` would raise TypeError and skip the node's real TLS
+    # ports.  The helper must coerce to the service string and carry on.
+    n = SAPNode(sid="S4H")
+    n.instances = [InstanceInfo(instance_nr="00", hostname="h1", ports={
+        3300: {"service": "gateway", "instance_nr": "00"},   # dict label
+        44300: "icm_https",
+        50014: {"service": "sapstartsrv_s"},                 # dict, TLS label
+    })]
+    ports = tp._node_tls_ports(n)      # must not raise
     assert ports == [(44300, "icm_https"), (50014, "sapstartsrv_s")]
 
 

@@ -48,7 +48,8 @@ def test_report_section_renders_posture():
                 "cert_weak_curve": True},
         50014: {"reachable": True, "service": "sapstartsrv_s",
                 "tls_version": "TLSv1.2", "tls13_capable": False,
-                "pq_hybrid": False, "classification": "tls12_only"},
+                "tls13_proven_absent": True, "pq_hybrid": False,
+                "classification": "tls12_only"},
     }
     state.nodes["S4H"] = n
     html = sapmap_report._html_tls_posture_section(state)

@@ -13266,7 +13266,9 @@ function showDetails(sid, opts) {
         if (cls === 'pq_hybrid') { color = '#3fb950'; note = grp + ' — PQ hybrid'; }
         else if (cls === 'legacy_tls') { color = '#f85149'; anyWeak = true; note = ver + ' (legacy)'; }
         else if (e.service === 'saphost_https' && !e.tls13_capable) { color = '#8b949e'; note = ver + ' — Host Agent (no TLS 1.3 expected)'; }
-        else if (cls === 'classical' || cls === 'tls12_only') { color = '#d29922'; anyWeak = true; note = (e.tls13_capable ? grp + ' — classical only (no PQ)' : ver + ' — no TLS 1.3 (no PQ)'); }
+        else if (e.tls13_capable) { color = '#d29922'; anyWeak = true; note = grp + ' — classical only (no PQ)'; }
+        else if (e.tls13_proven_absent) { color = '#d29922'; anyWeak = true; note = ver + ' — no TLS 1.3 (no PQ)'; }
+        else if (cls === 'classical' || cls === 'tls12_only') { color = '#8b949e'; note = ver + ' — TLS 1.3 unconfirmed'; }
         const certRow = e.cert_curve
           ? ' · cert ' + escHtml(e.cert_curve) + (e.cert_weak_curve ? ' &#9888;' : '')
           : '';
