@@ -5618,6 +5618,78 @@ def _html_soap_bindings_section(state: SAPMAPState) -> str:
         f'<tbody>{"".join(rows)}</tbody></table></section>')
 
 
+def _html_tls_posture_section(state: SAPMAPState) -> str:
+    """Issue #381 — TLS 1.3 / post-quantum (ML-KEM hybrid) posture.
+
+    Lists, per TLS endpoint, the negotiated key-exchange group + certificate
+    curve read by the unauthenticated ClientHello+HRR probe, and whether the
+    endpoint is protected against harvest-now-decrypt-later.  Returns ``''``
+    when no node carries a resolved posture so the section is omitted.
+    """
+    rows = []
+    n_sys = 0
+    n_weak = 0
+    for sid in sorted((state.nodes or {}).keys()):
+        n = (state.nodes or {}).get(sid)
+        posture = getattr(n, "tls_posture", None) or {}
+        reachable = {p: e for p, e in posture.items()
+                     if isinstance(e, dict) and e.get("reachable")}
+        if not reachable:
+            continue
+        n_sys += 1
+        for port in sorted(reachable, key=lambda x: int(x) if str(x).isdigit() else 0):
+            e = reachable[port]
+            cls = e.get("classification", "")
+            grp = e.get("group_name") or "—"
+            ver = e.get("tls_version") or "—"
+            is_ha_expected = (e.get("service") == "saphost_https"
+                              and not e.get("tls13_capable"))
+            if cls == "pq_hybrid":
+                verdict, color = "PQ-hybrid (protected)", "#1a7f37"
+            elif cls == "legacy_tls":
+                verdict, color = "Legacy TLS", "#cf222e"; n_weak += 1
+            elif is_ha_expected:
+                verdict, color = "No TLS 1.3 (Host Agent — expected)", "#6b7280"
+            elif e.get("tls13_capable"):
+                verdict, color = "Classical only — no PQ", "#9a6700"; n_weak += 1
+            else:
+                verdict, color = "No TLS 1.3 — no PQ", "#9a6700"; n_weak += 1
+            cert = e.get("cert_curve") or ""
+            cert_cell = (_hesc(cert) + (" &#9888;" if e.get("cert_weak_curve") else "")
+                         ) if cert else "—"
+            rows.append(
+                f'<tr>'
+                f'<td class="mono"><b>{_hesc(sid)}</b></td>'
+                f'<td class="mono" style="font-size:11px">{_hesc(str(port))} '
+                f'({_hesc(e.get("service") or "tls")})</td>'
+                f'<td class="mono" style="font-size:11px">{_hesc(ver)}</td>'
+                f'<td class="mono" style="font-size:11px">{_hesc(grp)}</td>'
+                f'<td class="mono" style="font-size:11px">{cert_cell}</td>'
+                f'<td style="font-size:11px;color:{color}"><b>{_hesc(verdict)}</b></td>'
+                f'</tr>')
+    if not rows:
+        return ""
+    return (
+        '<section id="sec-tls-posture">'
+        '<h2>&#128274; TLS / post-quantum posture</h2>'
+        f'<p style="font-size:12px;color:#6b7280;margin:0 0 12px">'
+        f'<b>{len(rows)}</b> TLS endpoint(s) across <b>{n_sys}</b> system(s); '
+        f'<b>{n_weak}</b> with no post-quantum key exchange.  A classical-only '
+        f'or TLS-1.2 endpoint offers zero <i>harvest-now-decrypt-later</i> '
+        f'protection — recorded traffic can be decrypted once a quantum '
+        f'computer exists.  A post-quantum key exchange exists only in TLS 1.3 '
+        f'(SAP CommonCryptoLib 8.6.x negotiates <code>EC_X25519MLKEM768</code> '
+        f'automatically on 1.3).  SAP tension: that hybrid is built on X25519, '
+        f'a 256-bit curve the NSA PQC advisory flags to retire — on SAP today '
+        f'an endpoint cannot be both PQ-hybrid and free of 256-bit curves.  '
+        f'&#9888; marks a P-256 certificate key (Chrome distrusts ECDSA P-256 '
+        f'CA keys from 2027-03-15).</p>'
+        '<table class="grid">'
+        '<thead><tr><th>System</th><th>Port</th><th>TLS</th>'
+        '<th>Key-exchange group</th><th>Cert curve</th><th>PQ posture</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></section>')
+
+
 def _html_lock_section(state: SAPMAPState) -> str:
     """Issue #85 host-lock guardrail — HTML sibling of _lock_section.
 
@@ -6382,6 +6454,7 @@ def build_html_report(state: SAPMAPState,
     snc_identity_section_html = _html_snc_identity_section(state)
     wsrfc_section_html = _html_wsrfc_section(state)
     soap_bindings_section_html = _html_soap_bindings_section(state)
+    tls_posture_section_html = _html_tls_posture_section(state)
     # Issue #85 — host-lock guardrail scoping section.
     lock_section_html = _html_lock_section(state)
     attack_coverage_html = _html_attack_coverage_section(state)
@@ -6438,6 +6511,8 @@ def build_html_report(state: SAPMAPState,
                               bool(wsrfc_section_html)),
         ("sec-soap-bindings", "🧭 SOAP consumer-proxy endpoints",
                               bool(soap_bindings_section_html)),
+        ("sec-tls-posture",   "🔒 TLS / post-quantum posture",
+                              bool(tls_posture_section_html)),
         ("sec-lock-guardrail", "🔒 Scoping & the host-lock guardrail",
                               bool(lock_section_html)),
         ("sec-medinfo",       "ℹ️ Medium & informational findings",
@@ -6757,6 +6832,7 @@ def build_html_report(state: SAPMAPState,
   {snc_identity_section_html}
   {wsrfc_section_html}
   {soap_bindings_section_html}
+  {tls_posture_section_html}
 
   {lock_section_html}
 

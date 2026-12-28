@@ -1424,6 +1424,28 @@ def resolve_soap_bindings(sid: str) -> str:
     return json.dumps(resp)
 
 
+@mcp.tool()
+def check_tls_posture(sid: str) -> str:
+    """Probe the TLS 1.3 / post-quantum (ML-KEM hybrid) posture (issue #381).
+
+    Unauthenticated: sends a crafted TLS 1.3 ClientHello with an empty
+    key_share (the HelloRetryRequest oracle) to every TLS-capable port on
+    the node (icm_https / wd_https / j2ee_https / sapstartsrv_s /
+    saphost_https) and reads the server's preferred key-exchange GROUP plus
+    the certificate curve — detecting whether the endpoint negotiates a
+    post-quantum ML-KEM hybrid (X25519MLKEM768) or is exposed to
+    harvest-now-decrypt-later.  Stamps node.tls_posture and emits posture
+    findings.  No credentials sent; opens a socket only — NOT read-only
+    guarded.
+
+    Args:
+        sid: Target system SID
+    """
+    resp = _api("POST", f"/api/node/{sid}/check_tls_posture", {})
+    _wait_for_tasks(timeout=120)
+    return json.dumps(resp)
+
+
 # ===== TOOLS: SCC (Cloud Connector) =====
 
 @mcp.tool()

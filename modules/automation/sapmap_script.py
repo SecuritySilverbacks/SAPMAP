@@ -255,6 +255,11 @@ def _map_step(step: dict) -> tuple:
         # SOA Manager runtime config via authenticated RFC_READ_TABLE.
         return ("POST", f"/api/node/{target}/resolve_soap_bindings", {}, True)
 
+    if action == "check_tls_posture":
+        # Issue #381 — unauthenticated TLS 1.3 / post-quantum (ML-KEM
+        # hybrid) posture probe (ClientHello + HelloRetryRequest oracle).
+        return ("POST", f"/api/node/{target}/check_tls_posture", {}, True)
+
     if action == "impact_assess":
         payload = {}
         if step.get("client"):
@@ -1811,6 +1816,7 @@ _ACTION_LABELS = {
     "download_hashes":        "Extracting ABAP hashes",
     "download_secstore":      "Downloading ABAP SecStore",
     "resolve_soap_bindings":  "Resolving SOAP consumer endpoints",
+    "check_tls_posture":      "Probing TLS/PQC posture",
     "extract_java_hashes":    "Extracting Java hashes",
     "java_secstore":          "Extracting Java SecStore",
     "read_java_destinations": "Reading Java JCo destinations",
