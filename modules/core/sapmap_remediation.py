@@ -1773,6 +1773,74 @@ CATALOG: Dict[str, Remediation] = {
         effort_minutes=120,    # SICF review + per-service decisions
         severity_if_delayed="MEDIUM",
     ),
+
+    # Issue #381 — TLS 1.3 / post-quantum (ML-KEM hybrid) posture.
+    "discovery.tls_pq_posture": Remediation(
+        fix_summary=(
+            "Enforce TLS 1.2+/1.3, disable legacy versions and weak "
+            "curves, and enable the post-quantum hybrid key exchange "
+            "where CommonCryptoLib supports it"
+        ),
+        fix_steps=[
+            "Disable TLS 1.0/1.1 everywhere and require TLS 1.2 as the "
+            "floor (AEAD + PFS only), TLS 1.3 wherever the kernel "
+            "supports it.  CommonCryptoLib is driven by the profile "
+            "parameters ssl/ciphersuites (as server) and "
+            "ssl/client_ciphersuites (as client): the leading number is "
+            "a protocol bitmask (SAP Note 510007 ch.7) — 512 = TLS 1.2, "
+            "1024 = TLS 1.3.  Use 1568 (server) / 1584 (client) to allow "
+            "TLS 1.2 + 1.3; 544 / 560 for TLS-1.2-only during a managed "
+            "transition.",
+            "Enable the post-quantum hybrid group so recorded traffic "
+            "resists harvest-now-decrypt-later.  CommonCryptoLib 8.6.x "
+            "offers EC_X25519MLKEM768 (quantum-safe class EC_QSC) and it "
+            "engages automatically on TLS 1.3 when both ends support it "
+            "— append the EC_QSC groups to the elliptic_curves config, "
+            "e.g. ...::MLKEM768:MLKEM1024:EC_X25519MLKEM768:EC_X25519:"
+            "EC_P256:EC_P384:EC_P521:+EC_OPT.  TLS 1.3 on AS ABAP needs "
+            "ABAP Platform 2023 / Kernel 7.93 PL84+ / CommonCryptoLib "
+            "8.5.55+; the SAP Host Agent does not support TLS 1.3 at all "
+            "(mitigate 1128-1129 at the network layer instead).",
+            "Note the SAP curve tension: the NSA PQC advisory flags "
+            "elliptic curves other than P-384/P-521 (so P-256 and "
+            "X25519 are in scope to retire), yet SAP's only PQ-hybrid "
+            "group is built on X25519.  On SAP today you cannot be both "
+            "'PQ-hybrid' and 'no 256-bit curves' — for CNSA-strict "
+            "systems, offer pure MLKEM1024 and restrict the classical "
+            "authentication curves to EC_P384:EC_P521; otherwise hybrid "
+            "is the pragmatic commercial choice.",
+            "Re-issue ECDSA P-256 server/CA certificates to P-384/P-521 "
+            "or RSA-3K before Chrome's 2027-03-15 distrust of ECDSA "
+            "P-256 CA keys.  Inventory via STRUST / the PSEs.",
+            "Do NOT weaken the global config for a legacy peer: open a "
+            "dedicated port with its own SSLCONFIG (icm/server_port_<xx>), "
+            "firewall it, or front it with a re-encrypting Web Dispatcher.",
+        ],
+        verification=[
+            "Re-run SAPMAP → Check TLS/PQC posture.  The endpoint should "
+            "report classification=pq_hybrid (negotiated group "
+            "X25519MLKEM768) and no tls.no_pq_hybrid finding.",
+            "On the server, confirm the config with "
+            "`sapgenpse tlsinfo -v <ssl/ciphersuites string>` (add -c for "
+            "the client string) — it prints exactly which suites + groups "
+            "the string enables.",
+            "Externally cross-check with "
+            "`openssl s_client -groups X25519MLKEM768 -connect host:port` "
+            "on an OpenSSL 3.5+ build.",
+        ],
+        refs=[
+            _note(510007),     # protocol/cipher bitmask
+            _note(2384290),    # TLS 1.2-only
+            _note(2384243),    # other TLS config locations
+            _note(1848999),    # CommonCryptoLib central note
+            _note(3779466),    # HANA PQ key exchange
+            _attack("T1557"),
+            _attack("T1046"),
+        ],
+        requires_restart=True,    # profile-parameter change needs a restart
+        effort_minutes=120,
+        severity_if_delayed="MEDIUM",
+    ),
 }
 
 
