@@ -7485,12 +7485,8 @@ function getSuggestedActions(n, sid) {
       && (n.secstore_entries || []).some(e => e && e.category === 'soap_consumer')
       && !(n.soap_consumer_bindings || []).length)
     suggestions.push({icon: '🧭', label: 'Resolve SOAP Endpoints', action: 'resolve_soap_bindings'});
-  // Issue #381 — a TLS-capable node whose post-quantum posture is unknown.
-  if ((n.instances || []).some(i => Object.values(i.ports || {}).some(s =>
-        s === 'icm_https' || s === 'wd_https' || s === 'j2ee_https' ||
-        s === 'sapstartsrv_s' || s === 'saphost_https'))
-      && !Object.keys(n.tls_posture || {}).length)
-    suggestions.push({icon: '🔐', label: 'Check TLS/PQC Posture', action: 'check_tls_posture'});
+  // Issue #381 — the TLS/PQC posture probe stays available in the Scanning
+  // submenu but is intentionally NOT surfaced as a recommended next step.
   if (isJava && (hasCve31324 || hasGw) && !n.java_secstore_checked)
     suggestions.push({icon: '🔐', label: 'Extract Java Hashes', action: 'download_hashes'});
   if (isJava && (hasCve31324 || hasGw || (n.created_users || []).some(u => (u.method||'').toLowerCase().indexOf('java') === 0)))
