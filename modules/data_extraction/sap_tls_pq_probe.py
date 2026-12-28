@@ -132,6 +132,12 @@ def is_pq_hybrid(name: str) -> bool:
     return "MLKEM" in up or "KYBER" in up or "SNTRUP" in up
 
 
+def cert_curve_is_weak(curve: str) -> bool:
+    """True when a certificate leaf public-key curve is a 256-bit curve the
+    NSA PQC advisory flags to retire (P-256 / prime256v1)."""
+    return (curve or "").lower() in ("secp256r1", "prime256v1")
+
+
 def _is_ip_literal(host: str) -> bool:
     for fam in (socket.AF_INET, socket.AF_INET6):
         try:
@@ -458,11 +464,11 @@ def probe_tls_pq(host: str, port: int, *, saprouter: str = "",
     # fill a blank, never to override the 1.3-capability proof from (a).
     if not out["tls_version"] and cert.get("handshake_version"):
         out["tls_version"] = cert["handshake_version"]
-    # ECDSA P-256 leaf cert → in-scope for the NSA retirement + Chrome 2027-03-15.
-    cc = (out["cert_curve"] or "").lower()
-    sa = (out["cert_sig_alg"] or "").lower()
-    out["cert_weak_curve"] = (cc in ("secp256r1", "prime256v1")
-                              and "ecdsa" in sa)
+    # A P-256 leaf public key is in NSA scope regardless of who signed it:
+    # gate on the leaf key's own curve, NOT the CA's signature algorithm (a
+    # P-256 EC leaf signed by an RSA CA — e.g. google.com — is still a
+    # 256-bit key to retire; Chrome 2027-03-15 distrusts ECDSA P-256 CA keys).
+    out["cert_weak_curve"] = cert_curve_is_weak(out["cert_curve"])
 
     out["classification"] = _classify(out)
     out["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
@@ -687,8 +693,9 @@ def flag_tls_pq_posture(node, state=None) -> list:
         if p.get("cert_weak_curve"):
             rec = emit_finding(
                 "INFO", sid,
-                f"Leaf certificate on {where} uses an ECDSA P-256 key "
-                f"({p.get('cert_sig_alg', '')}) — in scope for the NSA "
+                f"Leaf certificate on {where} uses a 256-bit P-256 public "
+                f"key (cert curve {p.get('cert_curve', '')}, CA signature "
+                f"{p.get('cert_sig_alg', '') or '?'}) — in scope for the NSA "
                 f"P-384/P-521 direction, and Chrome distrusts ECDSA P-256 CA "
                 f"keys from 2027-03-15.  Plan a P-384/P-521 (or RSA-3K) "
                 f"re-issue.",

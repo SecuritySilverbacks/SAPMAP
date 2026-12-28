@@ -1445,6 +1445,7 @@ body {
       <div class="ctx-item" data-action="check_snc" title="Re-probe this system's SNC posture (enabled / enforced / QoP) via the DIAG or SAProuter SNC fingerprint. Same as the 'Re-probe SNC' button in System Details.">&#128274; Re-probe SNC Posture</div>
       <div class="ctx-item" data-action="check_wsrfc" title="NON-DESTRUCTIVE.  Pre-auth WebSocket-RFC endpoint probe (issue #305).  Sends one HTTP GET with the Upgrade: websocket headers to /sap/bc/rfc on every ICM HTTP/HTTPS port labelled on this node (TLS-autodetected per port).  HTTP 101 Switching Protocols + crypto-valid Sec-WebSocket-Accept per RFC 6455 = wsRFC available.  No credentials sent; ABAP authentication happens inside the WS stream (not at HTTP layer).  Capability floor: SAP_BASIS 754 SP0 + SAP_KERNEL 777 PL0 (ABAP Platform 1909, per SAP KBA 3333728).">&#128225; Check WebSocket RFC Endpoint</div>
       <div class="ctx-item" data-action="enum_webservices" title="NON-DESTRUCTIVE.  Pre-auth SICF / ICM webservice URL enumeration (issue #322).  Walks every icm_http/icm_https/wd_http/wd_https/java_http/java_https port on this node, probes ~170 curated SAP paths (opt-in to full 1633-path wordlist), baseline-200 subtracts default-error handlers, verb-tampers HEAD on 401 responses, and emits CVE-tagged findings for interesting hits (/sap/admin, /sap/bc/soap/rfc, /EemAdminService/EemAdmin, /developmentserver/metadatauploader, etc.).  Pure HTTP GET/HEAD — no WebSocket upgrade, no credentials sent, allow_redirects=False.  Per-port loot JSON at loot/webservices/&lt;SID&gt;/urlscan_*_&lt;ts&gt;.json (0600).  Budget: ~30-60s focused / 3-5 min full on LAN.">&#128270; Enumerate Webservices (SICF)</div>
+      <div class="ctx-item" data-action="check_tls_posture" title="NON-DESTRUCTIVE.  Unauthenticated TLS 1.3 / post-quantum posture probe (issue #381).  Sends a crafted TLS 1.3 ClientHello with an EMPTY key_share (the HelloRetryRequest oracle) to every TLS-capable port (icm_https/wd_https/j2ee_https/sapstartsrv_s/saphost_https) and reads the server's preferred key-exchange GROUP plus the certificate curve — detecting whether the endpoint negotiates a post-quantum ML-KEM hybrid (X25519MLKEM768) or is exposed to harvest-now-decrypt-later.  No credentials sent; opens a socket only.  Per-port loot JSON at loot/tls_pqc/&lt;SID&gt;/tlsscan_*.json (0600).">&#128274; Check TLS/PQC Posture</div>
       <div class="ctx-item" data-action="resolve_soap_bindings" title="AUTHENTICATED RFC read (needs a verified ABAP credential).  Issue #376 — resolves the live SOAP consumer-proxy endpoints from SOA Manager runtime config (SRT_CFG_CLI_ASGN), including the STRING-typed HOST/URL columns via USE_ET_DATA_4_RETURN that plain RFC_READ_TABLE drops.  Reveals the external HTTP endpoints the ABAP kernel calls OUT to (outbound-trust + lateral-movement leads) and stamps node.soap_consumer_bindings so the 'Probe SOAP consumer endpoint' action can target them.  Reads config only — changes no target state.">&#129517; Resolve SOAP consumer endpoints</div>
       <div class="ctx-item" data-action="check_gw">&#128270; Check GW Vulnerability</div>
       <div class="ctx-item" data-action="check_ms">&#128270; CVE-2020-6207 — Check MS Betrusted (10KBlaze)</div>
@@ -7484,6 +7485,12 @@ function getSuggestedActions(n, sid) {
       && (n.secstore_entries || []).some(e => e && e.category === 'soap_consumer')
       && !(n.soap_consumer_bindings || []).length)
     suggestions.push({icon: '🧭', label: 'Resolve SOAP Endpoints', action: 'resolve_soap_bindings'});
+  // Issue #381 — a TLS-capable node whose post-quantum posture is unknown.
+  if ((n.instances || []).some(i => Object.values(i.ports || {}).some(s =>
+        s === 'icm_https' || s === 'wd_https' || s === 'j2ee_https' ||
+        s === 'sapstartsrv_s' || s === 'saphost_https'))
+      && !Object.keys(n.tls_posture || {}).length)
+    suggestions.push({icon: '🔐', label: 'Check TLS/PQC Posture', action: 'check_tls_posture'});
   if (isJava && (hasCve31324 || hasGw) && !n.java_secstore_checked)
     suggestions.push({icon: '🔐', label: 'Extract Java Hashes', action: 'download_hashes'});
   if (isJava && (hasCve31324 || hasGw || (n.created_users || []).some(u => (u.method||'').toLowerCase().indexOf('java') === 0)))
@@ -7741,6 +7748,12 @@ function showCtxMenu(e, sid) {
       s === 'wd_http' || s === 'wd_https' ||
       s === 'java_http' || s === 'java_https'));
 
+  // #381 — TLS/PQC posture needs at least one TLS-capable port on the node.
+  const hasTlsPort = n && (n.instances || []).some(i =>
+    Object.values(i.ports || {}).some(s =>
+      s === 'icm_https' || s === 'wd_https' || s === 'j2ee_https' ||
+      s === 'sapstartsrv_s' || s === 'saphost_https'));
+
   // #137 PR2 — SNC client identity.  "Use this PSE as SNC identity"
   // only makes sense when this node's looted PSE is already in the
   // wallet (populated by the forge chain).  The wallet IS authoritative
@@ -7769,6 +7782,7 @@ function showCtxMenu(e, sid) {
     'check_cve_42884':       isJavaStack,             // Java-only (EP PCM admin WS)
     'check_wsrfc':           hasIcmHttpOrHttps,       // need an ICM HTTP/HTTPS port
     'enum_webservices':      hasIcmHttpOrHttps,       // #322 — SICF enum needs an ICM HTTP/HTTPS port
+    'check_tls_posture':     true,                    // #381 — unauth external probe; port presence gated in `hidden`
     'resolve_soap_bindings': hasUsableAbapAccess,     // #376 — authenticated RFC read of SOA Manager config (ABAP + verified cred / created user)
     'set_wsrfc_override':    true,                    // operator config — always offer
     'trust_wsrfc_cert':      true,                    // operator config — always offer (PR 5f)
@@ -8132,6 +8146,7 @@ function showCtxMenu(e, sid) {
     'check_cve_42884':       'Only applicable to Java / double-stack systems (Enterprise Portal PCM admin WS)',
     'check_wsrfc':           'No ICM HTTP/HTTPS port labelled on this node — WebSocket RFC rides the ICM, so the probe has no candidate port.',
     'enum_webservices':      'No ICM HTTP/HTTPS port labelled on this node — the SICF URL enumeration has no candidate port.  Run Standard Scan first.',
+    'check_tls_posture':     'No TLS-capable port labelled on this node — the TLS/PQC posture probe has no candidate port.  Run Standard Scan first.',
     'resolve_soap_bindings': 'Needs a verified ABAP credential (or a SAPMAP-created user) — SOA Manager config resolution reads SRT_CFG_CLI_ASGN over authenticated RFC.',
     'check_cve_58240':       'Only applicable to ABAP / double-stack systems (MS is an ABAP kernel component)',
     'exploit_cve_58240_register':   'Run "CVE-2026-58240 — Check MS ASCS_GW rogue reg." first — need a target where the opcode family is recognised',
@@ -8418,6 +8433,7 @@ function showCtxMenu(e, sid) {
     // rule do the gating (presence of an icm_http/https port).
     'check_wsrfc':       isSaprouter,
     'enum_webservices':  isSaprouter,                  // #322 — SAProuters carry no ICM
+    'check_tls_posture': isSaprouter || !hasTlsPort,   // #381 — remove on SAProuter / non-TLS nodes
     'resolve_soap_bindings': isSaprouter || !isAbapStack,  // #376 — SOA Manager (SRT_CFG_*) is an ABAP component; hide on non-ABAP + SAProuter
     'set_wsrfc_override': isSaprouter,
     'trust_wsrfc_cert':  isSaprouter,    // PR 5f — SAProuters carry no ICM
@@ -11513,6 +11529,9 @@ async function ctxAction(action) {
       // Issue #376 — resolve live SOAP consumer-proxy endpoints from
       // SOA Manager runtime config (authenticated RFC read).
       await api('POST', `node/${sid}/resolve_soap_bindings`); break;
+    case 'check_tls_posture':
+      // Issue #381 — unauthenticated TLS 1.3 / post-quantum posture probe.
+      await api('POST', `node/${sid}/check_tls_posture`); break;
     case 'router_scan': showRouterScanModal(sid); break;
     case 'enum_clients':
       await api('POST', `node/${sid}/enum_clients`); break;
@@ -13223,6 +13242,46 @@ function showDetails(sid, opts) {
         'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_wsrfc\');showToast(\'WSRFC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe WSRFC</button>' +
         ' <button class="btn" style="font-size:11px;padding:3px 10px" ' +
         'onclick="showWsrfcOverrideModal(\'' + escJsq(sid) + '\')">Set Override&hellip;</button></div>' +
+        '</div>';
+    })()}
+    ${(() => {
+      // TLS / post-quantum posture (issue #381) — per-port key-exchange
+      // group + cert curve from the unauthenticated ClientHello+HRR probe.
+      const posture = n.tls_posture || {};
+      const ports = Object.keys(posture);
+      if (!ports.length) return '';
+      const sid = n.sid;
+      let anyWeak = false;
+      let rows = '';
+      ports.sort((a, b) => Number(a) - Number(b)).forEach(p => {
+        const e = posture[p] || {};
+        if (!e.reachable) {
+          rows += '<div class="detail-row"><span class="detail-key">' + escHtml(String(p)) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="color:#8b949e">unreachable</span></div>';
+          return;
+        }
+        const cls = e.classification || '';
+        const grp = e.group_name || '?';
+        const ver = e.tls_version || '?';
+        let color = '#8b949e', note = grp;
+        if (cls === 'pq_hybrid') { color = '#3fb950'; note = grp + ' — PQ hybrid'; }
+        else if (cls === 'legacy_tls') { color = '#f85149'; anyWeak = true; note = ver + ' (legacy)'; }
+        else if (e.service === 'saphost_https' && !e.tls13_capable) { color = '#8b949e'; note = ver + ' — Host Agent (no TLS 1.3 expected)'; }
+        else if (cls === 'classical' || cls === 'tls12_only') { color = '#d29922'; anyWeak = true; note = (e.tls13_capable ? grp + ' — classical only (no PQ)' : ver + ' — no TLS 1.3 (no PQ)'); }
+        const certRow = e.cert_curve
+          ? ' · cert ' + escHtml(e.cert_curve) + (e.cert_weak_curve ? ' &#9888;' : '')
+          : '';
+        rows += '<div class="detail-row"><span class="detail-key" title="Negotiated TLS version + key-exchange group (and certificate curve) on this port.">' + escHtml(String(p)) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:' + color + '">' + escHtml(ver) + ' · ' + escHtml(note) + certRow + '</span></div>';
+      });
+      const title = anyWeak
+        ? '&#128274; TLS / post-quantum posture: review'
+        : '&#128274; TLS / post-quantum posture';
+      const hcolor = anyWeak ? '#d29922' : '#3fb950';
+      return '<div class="detail-section">' +
+        '<h4 style="color:' + hcolor + '">' + title + '</h4>' +
+        '<div style="font-size:11px;color:#6b7280;margin:0 0 6px">Negotiated key-exchange group per TLS port. A classical-only or TLS-1.2 endpoint has no harvest-now-decrypt-later protection (PQ hybrid needs TLS 1.3 + CommonCryptoLib 8.6.x).</div>' +
+        rows +
+        '<div style="margin-top:6px"><button class="btn" style="font-size:11px;padding:3px 10px" ' +
+        'onclick="api(\'POST\',\'node/' + escJsq(sid) + '/check_tls_posture\');showToast(\'TLS/PQC probe started for ' + escJsq(sid) + '\',\'info\')">Re-probe TLS/PQC</button></div>' +
         '</div>';
     })()}
     ${(() => {

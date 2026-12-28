@@ -4599,6 +4599,10 @@ READ_ONLY_SAFE = frozenset({
     "/api/node/<sid>/check_router_info",    # SAProuter NIINFO/ROUTER_ADM info-leak probe
     "/api/node/<sid>/check_snc",            # unauth DIAG/router SNC-posture probe
     "/api/node/<sid>/check_wsrfc",          # non-destructive WS Upgrade handshake
+    # Issue #381 — unauthenticated TLS 1.3 / post-quantum posture probe:
+    # opens a socket and sends a crafted ClientHello; no credentials, no
+    # target mutation.
+    "/api/node/<sid>/check_tls_posture",
     "/api/node/<sid>/cleanup",              # issue #310 PR C — remove only SAPMAP-created users
     "/api/node/<sid>/credentials/remove",   # removes stored cred from local node.credentials
     "/api/node/<sid>/dbcon/save_peek_csv",  # writes local CSV/JSON under loot/dbcon/
@@ -11333,6 +11337,40 @@ def create_app(api: SAPMAPApi) -> Bottle:
                       f"candidates_tried={info.get('candidates_tried', 0)})")
 
         _bg(f"{sid}:check_wsrfc", "Check WebSocket RFC", _run)
+        return json.dumps({"status": "started"})
+
+    @app.route("/api/node/<sid>/check_tls_posture", method="POST")
+    def node_check_tls_posture(sid):
+        """Issue #381 — unauthenticated TLS 1.3 / post-quantum (ML-KEM
+        hybrid) posture probe.
+
+        Sends a crafted TLS 1.3 ClientHello + HelloRetryRequest oracle to
+        every TLS-capable port on the node (icm_https / wd_https /
+        j2ee_https / sapstartsrv_s / saphost_https) and reads the server's
+        preferred key-exchange group + certificate curve.  Stamps
+        ``node.tls_posture`` and emits harvest-now-decrypt-later posture
+        findings.  No credentials sent — opens a socket only.
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            return json.dumps({"error": f"Node {sid} not found"})
+
+        from sap_tls_pq_probe import integrate_tls_pq_posture
+
+        def _run():
+            print(f"[*] {sid}: Checking TLS / post-quantum posture ...")
+            try:
+                integrate_tls_pq_posture(node, api.state)
+            except Exception as e:
+                print(f"[!] {sid}: check_tls_posture failed — "
+                      f"{type(e).__name__}: {e}")
+            try:
+                api.state.save_async()
+            except Exception:
+                pass
+
+        _bg(f"{sid}:check_tls_posture", "Check TLS/PQC posture", _run)
         return json.dumps({"status": "started"})
 
     @app.route("/api/node/<sid>/enum_webservices", method="POST")

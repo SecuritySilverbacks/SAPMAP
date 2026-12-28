@@ -162,6 +162,16 @@ def test_parse_cert_der_empty():
     assert out == {"cert_curve": "", "cert_sig_alg": "", "cert_sha256": ""}
 
 
+@pytest.mark.parametrize("curve,weak", [
+    ("secp256r1", True), ("prime256v1", True), ("SECP256R1", True),
+    ("secp384r1", False), ("secp521r1", False), ("", False),
+])
+def test_cert_curve_is_weak_gates_on_curve_not_signature(curve, weak):
+    # A P-256 leaf key signed by an RSA CA (e.g. google.com) is still weak —
+    # the gate is the leaf curve, not the CA's signature algorithm.
+    assert tp.cert_curve_is_weak(curve) is weak
+
+
 # ---------------------------------------------------------------------------
 # _classify
 # ---------------------------------------------------------------------------
