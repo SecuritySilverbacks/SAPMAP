@@ -659,18 +659,23 @@ def configure_system(sid: str, system_type: str = "",
 
 @mcp.tool()
 def scan_network(targets: str, mode: str = "fast",
-                 concurrent_hosts: int = 5) -> str:
+                 concurrent_hosts: int = 5, tls_pqc_sweep: bool = True) -> str:
     """Scan a network for SAP systems.
 
     Args:
         targets: CIDR, IP range, comma-separated IPs, or @file.txt
         mode: 'fast' (dispatcher+gateway ports) or 'deep' (full SAPology)
         concurrent_hosts: Parallel hosts to scan (default 5)
+        tls_pqc_sweep: After the scan maps open ports, probe every open TLS
+            port for its TLS 1.3 / post-quantum key-exchange group + cert curve
+            (harvest-now-decrypt-later exposure). Default True; set False to
+            skip the extra TLS handshakes (issue #381).
     """
     resp = _api("POST", "/api/scan/start", {
         "targets": targets,
         "mode": mode,
         "concurrent_hosts": concurrent_hosts,
+        "tls_pqc_sweep": tls_pqc_sweep,
     })
     _wait_for_tasks(timeout=600)
     return json.dumps(_api("GET", "/api/state"))

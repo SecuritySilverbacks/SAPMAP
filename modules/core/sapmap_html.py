@@ -1195,6 +1195,7 @@ body {
   <input type="number" id="adv-alive-timeout" value="0.5" min="0.2" max="5" step="0.1" style="width:50px" title="Timeout for host alive detection (seconds)">
   <label style="cursor:pointer"><input type="checkbox" id="adv-skip-alive" style="margin-right:3px">Skip Alive Sweep</label>
   <label style="cursor:pointer" title="Send ONE login POST per Cloud Connector found (Administrator/manage). Off by default — leaves a failed-login audit entry on the SCC."><input type="checkbox" id="adv-scc-probe-creds" style="margin-right:3px">SCC: Probe Default Creds</label>
+  <label style="cursor:pointer" title="After the scan maps open ports, run an unauthenticated TLS 1.3 / post-quantum posture probe on every open TLS port (icm_https/wd_https/j2ee_https/sapstartsrv_s/saphost_https): reads the negotiated key-exchange group + certificate curve and flags harvest-now-decrypt-later (HNDL) exposure.  ON by default — only probes ports the scan already found open (fast), parallel across systems.  Untick for a quieter scan with no extra TLS handshakes."><input type="checkbox" id="adv-tls-pqc-sweep" style="margin-right:3px" checked>TLS/PQC posture sweep</label>
   <!-- Issue #321: opt-in exhaustive TCP sweep.  Default OFF. -->
   <label style="cursor:pointer" title="Probe every TCP port 1-65535 on each host instead of the canonical SAP port set. Much slower (minutes per host) but catches SAP listeners on non-standard ports — e.g. HANA XSA on 25000, custom ICM remaps, operator-renumbered sapstartsrv."><input type="checkbox" id="adv-all-ports" style="margin-right:3px" onchange="onAllPortsToggle()">Scan ALL Ports (slow)</label>
   <label id="adv-port-range-label" style="opacity:0.4;cursor:default;margin-left:4px">Range:</label>
@@ -4283,6 +4284,8 @@ async function startScan() {
     alive_timeout: parseFloat(document.getElementById('adv-alive-timeout').value) || 0.5,
     skip_alive: document.getElementById('adv-skip-alive').checked,
     scc_probe_default_creds: !!(document.getElementById('adv-scc-probe-creds') && document.getElementById('adv-scc-probe-creds').checked),
+    // #381 — end-of-scan TLS 1.3 / post-quantum posture sweep (default ON).
+    tls_pqc_sweep: !document.getElementById('adv-tls-pqc-sweep') || document.getElementById('adv-tls-pqc-sweep').checked,
     // Issue #321: opt-in exhaustive TCP sweep (Pass 3 after canonical Pass 1/2)
     all_ports: !!(document.getElementById('adv-all-ports') && document.getElementById('adv-all-ports').checked),
     port_range: (document.getElementById('adv-port-range') && document.getElementById('adv-port-range').value) || '1-65535',
