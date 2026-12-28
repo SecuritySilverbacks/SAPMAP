@@ -4618,6 +4618,13 @@ READ_ONLY_SAFE = frozenset({
     "/api/node/<sid>/check_tls_posture",
     "/api/node/<sid>/cleanup",              # issue #310 PR C — remove only SAPMAP-created users
     "/api/node/<sid>/credentials/remove",   # removes stored cred from local node.credentials
+    # CVE-2026-58240 capture-listener lifecycle — arms / stops a LOCAL
+    # receiver on the advertised rogue port; read-only w.r.t. the target
+    # (it only receives forwarded frames, never writes).  The register /
+    # unregister writes that plant and remove the rogue entry stay in
+    # WRITE_ROUTES.
+    "/api/node/<sid>/cve_2026_58240_capture_start",
+    "/api/node/<sid>/cve_2026_58240_capture_stop",
     "/api/node/<sid>/dbcon/save_peek_csv",  # writes local CSV/JSON under loot/dbcon/
     "/api/node/<sid>/deep_scan",            # port/service fingerprinting sweep
     "/api/node/<sid>/discover_app_servers", # public MS logon-group broadcast (unauth)
@@ -12814,6 +12821,48 @@ def create_app(api: SAPMAPApi) -> Bottle:
             "sid":          sid,
             "attacker_ip":  getattr(node, "attacker_ip_override", "") or "",
             "force":        bool(getattr(node, "attacker_ip_force", False)),
+        })
+
+    @app.route("/api/node/<sid>/suggested_attacker_ip")
+    def node_suggested_attacker_ip(sid):
+        """Best-guess attacker IP to pre-fill the CVE-2026-58240 'rogue ASCS
+        gateway' prompt — so the operator rarely has to type their own IP.
+
+        Layered, most-specific first:
+          1. an explicit per-node 10KBLAZE override (`attacker_ip_override`)
+             — same trust-injection host, the operator already pinned it;
+          2. else the ROUTE-AWARE local IP toward THIS target
+             (`_get_local_ip_towards(node.ip)`) — correct on multi-homed /
+             VPN hosts where the default-route IP (`/api/local_ip`, toward
+             8.8.8.8) belongs to the wrong interface;
+          3. else "" — the caller falls back to the page-load localIp and
+             finally 127.0.0.1 (the deliberate dead-end host).
+
+        Read-only: inspects routing state only, sends no packets, mutates
+        nothing — safe in --read-only (GET is ungated anyway).
+        """
+        response.content_type = "application/json"
+        node = api.state.get_node(sid)
+        if not node:
+            response.status = 404
+            return json.dumps({"error": "node_not_found",
+                                "message": f"Node {sid} not found"})
+        override = (getattr(node, "attacker_ip_override", "") or "").strip()
+        ip, source = "", ""
+        if override:
+            ip, source = override, "override"
+        elif (getattr(node, "ip", "") or "").strip():
+            try:
+                from sap_betrusted_chain import _get_local_ip_towards
+                ip = (_get_local_ip_towards(node.ip) or "").strip()
+                source = "route" if ip else ""
+            except Exception:
+                ip, source = "", ""
+        return json.dumps({
+            "ok":          True,
+            "sid":         sid,
+            "attacker_ip": ip,
+            "source":      source,
         })
 
     @app.route("/api/node/<sid>/set_gw_source_ip", method="POST")
