@@ -502,3 +502,201 @@ def write_loot(sid: str, port: int, payload: dict) -> str:
         return path
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------------------
+# Integration + findings (issue #381 PR2)
+# ---------------------------------------------------------------------------
+#
+# These operate on an already-discovered node's TLS ports.  The trigger is
+# on-demand (the GUI route / script verb / MCP tool in PR3-PR4), matching the
+# opt-in convention of the sibling active probes (check_wsrfc,
+# enum_webservices) rather than auto-running on every base scan.
+
+# TLS-capable SAP service labels (from sap_port_scheme.py) the probe targets.
+_TLS_SERVICE_LABELS = frozenset({
+    "icm_https", "wd_https", "j2ee_https", "sapstartsrv_s", "saphost_https",
+})
+# Host Agent HTTPS: the Host Agent does NOT support TLS 1.3 at all, so a
+# TLS-1.2-only posture there is EXPECTED, not a misconfiguration.
+_HOSTAGENT_LABELS = frozenset({"saphost_http", "saphost_https"})
+
+_ATTACK_CAPABILITY = "discovery.tls_pq_posture"
+
+
+def _node_tls_ports(node) -> list:
+    """Return sorted ``[(port_int, service_label), ...]`` for the node's
+    TLS-capable ports, de-duplicated by port."""
+    seen: dict = {}
+    for inst in getattr(node, "instances", None) or []:
+        for p, label in (getattr(inst, "ports", None) or {}).items():
+            if label in _TLS_SERVICE_LABELS:
+                try:
+                    seen.setdefault(int(p), label)
+                except (TypeError, ValueError):
+                    continue
+    return sorted(seen.items())
+
+
+def _port_host(node, port: int) -> str:
+    """Host of the instance that owns ``port`` (host-travels-with-port,
+    issue #255/#246); falls back to the node's reachable ip/hostname."""
+    for inst in getattr(node, "instances", None) or []:
+        ports = getattr(inst, "ports", None) or {}
+        if port in ports or str(port) in ports:
+            h = getattr(inst, "hostname", "") or getattr(inst, "ip", "")
+            if h:
+                return h
+    return getattr(node, "ip", "") or getattr(node, "hostname", "")
+
+
+def integrate_tls_pq_posture(node, state=None, *, probe=None, saprouter=None,
+                             timeout: float = 4.0) -> dict:
+    """Probe every TLS-capable port on ``node``, stamp ``node.tls_posture``
+    and emit posture findings.  ``probe`` is injectable for tests.  Returns
+    the ``{port: posture}`` map just resolved.  Never raises."""
+    sid = getattr(node, "sid", "?")
+    probe = probe or probe_tls_pq
+    sr = saprouter if saprouter is not None else (getattr(node, "saprouter", "") or "")
+    results: dict = {}
+    for port, label in _node_tls_ports(node):
+        host = _port_host(node, port)
+        try:
+            r = probe(host, port, saprouter=sr, timeout=timeout)
+        except Exception as e:   # defence in depth — probe itself never raises
+            r = {"reachable": False, "error": f"{type(e).__name__}: {e}",
+                 "classification": CLASS_UNREACHABLE}
+        r["service"] = label
+        r["port"] = port
+        results[port] = r
+        try:
+            write_loot(sid, port, r)
+        except Exception:
+            pass
+    try:
+        merged = dict(getattr(node, "tls_posture", None) or {})
+        merged.update(results)
+        node.tls_posture = merged
+    except Exception:
+        pass
+    print(f"[+] {sid}: TLS/PQC posture — probed {len(results)} TLS port(s)")
+    try:
+        flag_tls_pq_posture(node, state)
+    except Exception as e:
+        print(f"[!] {sid}: TLS/PQC finding emit failed — {type(e).__name__}: {e}")
+    return results
+
+
+def flag_tls_pq_posture(node, state=None) -> list:
+    """Emit posture findings from ``node.tls_posture``.  One version/KEX
+    finding per reachable port, plus optional weak-curve / cert notes.
+    Returns the list of emitted records.  Never raises."""
+    sid = getattr(node, "sid", "?")
+    try:
+        from sapmap_findings import emit_finding
+    except Exception:
+        return []
+
+    emitted = []
+    for port, p in sorted((getattr(node, "tls_posture", None) or {}).items()):
+        if not isinstance(p, dict) or not p.get("reachable"):
+            continue
+        label = p.get("service", "")
+        is_hostagent = label in _HOSTAGENT_LABELS
+        ver = p.get("tls_version", "") or "?"
+        grp = p.get("group_name", "") or "?"
+        where = f":{port} ({label or 'tls'})"
+
+        # --- primary version / key-exchange posture ---
+        if p.get("classification") == CLASS_LEGACY:
+            rec = emit_finding(
+                "HIGH", sid,
+                f"Legacy TLS ({ver}) negotiated on {where} — TLS 1.0/1.1 is "
+                f"deprecated and offers no harvest-now-decrypt-later (HNDL) "
+                f"protection.  Disable 1.0/1.1; require TLS 1.2+ (AEAD/PFS) "
+                f"and TLS 1.3 where the kernel supports it.",
+                ref="tls.legacy_version", attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "tls_version": ver})
+        elif p.get("pq_hybrid"):
+            rec = emit_finding(
+                "INFO", sid,
+                f"Post-quantum hybrid key exchange ({grp}) negotiated on "
+                f"{where} — this endpoint IS protected against harvest-now-"
+                f"decrypt-later.",
+                ref="tls.pq_ready", attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "group": grp,
+                      "tls_version": ver})
+        elif is_hostagent and not p.get("tls13_capable"):
+            # EXPECTED: the SAP Host Agent does not support TLS 1.3 at all.
+            rec = emit_finding(
+                "INFO", sid,
+                f"SAP Host Agent on {where} negotiated {ver} with no TLS 1.3 "
+                f"/ post-quantum key exchange — this is EXPECTED (the Host "
+                f"Agent does not support TLS 1.3).  Mitigate at the network "
+                f"layer (restrict/relay 1128-1129) rather than treating it as "
+                f"a server misconfiguration.",
+                ref="tls.hostagent_tls12_expected",
+                attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "tls_version": ver,
+                      "expected": True})
+        elif p.get("tls13_capable"):
+            rec = emit_finding(
+                "MEDIUM", sid,
+                f"TLS 1.3 endpoint on {where} negotiated a classical-only "
+                f"key exchange ({grp}) — no post-quantum hybrid, so recorded "
+                f"traffic is exposed to harvest-now-decrypt-later.  Enable a "
+                f"PQ-hybrid group (CommonCryptoLib EC_X25519MLKEM768, 8.6.x, "
+                f"engages automatically on TLS 1.3 when both ends support it).",
+                ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "group": grp,
+                      "tls_version": ver, "tls13": True})
+        else:
+            # Our ClientHello offered ONLY TLS 1.3; a non-1.3 answer proves the
+            # endpoint cannot do 1.3 (not a floor observation) → no PQ KEX.
+            rec = emit_finding(
+                "MEDIUM", sid,
+                f"Endpoint on {where} does not support TLS 1.3 (negotiated "
+                f"{ver}) — TLS 1.2 cannot carry a post-quantum key exchange, "
+                f"so recorded traffic has zero harvest-now-decrypt-later "
+                f"protection.  Upgrade to a kernel/CommonCryptoLib that does "
+                f"TLS 1.3 (AS ABAP: ABAP Platform 2023 / Kernel 7.93 PL84+ / "
+                f"CCL 8.5.55+).",
+                ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "tls_version": ver,
+                      "tls13": False})
+        if rec:
+            emitted.append(rec)
+
+        # --- weak negotiated curve (only when NOT a hybrid; the X25519 base
+        #     of EC_X25519MLKEM768 is the hybrid, do not double-flag it) ---
+        if p.get("weak_kex_curve") and not p.get("pq_hybrid"):
+            rec = emit_finding(
+                "INFO", sid,
+                f"Endpoint on {where} negotiated a 256-bit curve ({grp}) for "
+                f"key exchange — the NSA PQC advisory flags curves other than "
+                f"P-384/P-521.  SAP tension: X25519 is also the base of the "
+                f"only PQ-hybrid group (EC_X25519MLKEM768), so on SAP today an "
+                f"endpoint cannot be both PQ-hybrid and free of 256-bit curves.",
+                ref="tls.weak_curve_negotiated",
+                attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label, "group": grp})
+            if rec:
+                emitted.append(rec)
+
+        # --- weak certificate curve (dated external deadline) ---
+        if p.get("cert_weak_curve"):
+            rec = emit_finding(
+                "INFO", sid,
+                f"Leaf certificate on {where} uses an ECDSA P-256 key "
+                f"({p.get('cert_sig_alg', '')}) — in scope for the NSA "
+                f"P-384/P-521 direction, and Chrome distrusts ECDSA P-256 CA "
+                f"keys from 2027-03-15.  Plan a P-384/P-521 (or RSA-3K) "
+                f"re-issue.",
+                ref="tls.cert_weak_curve", attack_capability=_ATTACK_CAPABILITY,
+                meta={"port": port, "service": label,
+                      "cert_curve": p.get("cert_curve", ""),
+                      "cert_sig_alg": p.get("cert_sig_alg", "")})
+            if rec:
+                emitted.append(rec)
+
+    return emitted

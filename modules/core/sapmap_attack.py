@@ -404,6 +404,12 @@ CAPABILITY_MAP: Dict[str, List[str]] = {
     # system-info discovery (T1082) + remote-system / network-service
     # discovery (T1018 / T1046).
     "discovery.soap_url_resolve": ["T1082", "T1018", "T1046"],
+    # Issue #381 — unauthenticated TLS 1.3 / post-quantum (ML-KEM hybrid)
+    # posture probe: network-service discovery of the TLS endpoint (T1046),
+    # the negotiated group + cert curve are victim-host information (T1592),
+    # and a classical-only / TLS-1.2 posture is what enables the
+    # harvest-now-decrypt-later adversary-in-the-middle threat (T1557).
+    "discovery.tls_pq_posture": ["T1046", "T1592", "T1557"],
     # Issue #21 PR 3 — /SEC/BASIC/* HTTP basic-auth credential pairs
     # and /GRAPH/* Microsoft Graph OAuth2 tokens in ABAP SecStore.
     # Both are recovered-credential-store primitives (T1555).
