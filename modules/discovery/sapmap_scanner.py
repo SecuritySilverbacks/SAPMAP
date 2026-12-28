@@ -5872,6 +5872,27 @@ def fingerprint_wd_with_scheme_fallback(
     return first_fp, is_https_first
 
 
+_FP_BOGUS_PATH = "/sapmap-no-such-path-fingerprint-9b3f7c"
+_SAP_ICF_PATHS = ("/sap/public/info", "/sap/public/ping", "/sap/bc/soap/rfc")
+
+
+def _sap_icf_differential(path_status: dict) -> bool:
+    """True when per-path HTTP statuses show a HARDENED SAP ICM.
+
+    An SAP-specific ICF path answered non-404 (200/401/403) — i.e. the path
+    is routed (``/sap/public/ping`` 200, or ``/sap/public/info`` /
+    ``/sap/bc/soap/rfc`` 403 bound-but-restricted) — WHILE the deliberately
+    unknown bogus path 404'd.  A non-SAP server would not selectively serve
+    ``/sap/public/*``; the bogus==404 guard rejects blanket-4xx / catch-all-
+    200 servers (which would 4xx/200 the bogus path too).  Live-verified on
+    the SecurityBridge lab (172.31.14.107 :8000/:44300), whose ICM suppresses
+    every positive banner/marker yet still routes these ICF paths.
+    """
+    if path_status.get(_FP_BOGUS_PATH) != 404:
+        return False
+    return any(path_status.get(p) in (200, 401, 403) for p in _SAP_ICF_PATHS)
+
+
 def fingerprint_web_dispatcher(host: str, port: int,
                                  *, https: bool = False,
                                  timeout: float = 5,
@@ -5939,7 +5960,7 @@ def fingerprint_web_dispatcher(host: str, port: int,
         # real 401 Basic realm when the WD is fully configured.
         "/sap/wdisp/admin",
         "/sap/wdisp/admin/public/default.html",
-        "/sapmap-no-such-path-fingerprint-9b3f7c",
+        _FP_BOGUS_PATH,
         # ICM-specific probes — these fire even when the operator has
         # set icm/HTTP/server_header_suppression=2 AND hidden the
         # ICMENOSERVERFOUND error page.  Without them, an ABAP ICM
@@ -5964,6 +5985,9 @@ def fingerprint_web_dispatcher(host: str, port: int,
         "/sap/public/ping",
         "/sap/bc/soap/rfc",
     ]
+
+    # Per-path HTTP status, for the hardened-ICM differential after the loop.
+    path_status: dict = {}
 
     for path in paths:
         try:
@@ -6016,6 +6040,8 @@ def fingerprint_web_dispatcher(host: str, port: int,
         m_status = re.search(rb"HTTP/\S+\s+(\d{3})", resp)
         if m_status and not out["status"]:
             out["status"] = int(m_status.group(1))
+        if m_status:
+            path_status[path] = int(m_status.group(1))
         m_server = re.search(rb"\r\nServer:\s*([^\r\n]+)", resp)
         if m_server and not out["server_header"]:
             out["server_header"] = m_server.group(1).decode(
@@ -6198,6 +6224,24 @@ def fingerprint_web_dispatcher(host: str, port: int,
             out["confidence"] = ""
             out["evidence"] = ""
 
+    # Hardened-ICM recovery.  An ICM with icm/HTTP/server_header_suppression
+    # + suppressed ICM error pages + access-restricted /sap/public/* emits
+    # NONE of the positive markers above: no Server banner, no
+    # x-sap-icm-err-id, no ICF-NF frame, no CSRF token, and /sap/public/ping
+    # answers 200 but WITHOUT the "server reached successfully" body.  It
+    # still ROUTES the SAP-specific ICF paths, though — live on the
+    # SecurityBridge lab (172.31.14.107 :8000/:44300): /sap/public/info and
+    # /sap/bc/soap/rfc answer 403 (bound-but-restricted), /sap/public/ping
+    # answers 200, while unknown paths (/, /sap/wdisp/admin, the bogus path)
+    # 404.  A non-SAP server would not selectively serve /sap/public/* — so
+    # "an SAP ICF path answers non-404 AND a deliberately-unknown path 404s"
+    # is a tight, low-false-positive SAP-ICM signal.  The bogus==404 guard
+    # rejects blanket-4xx / catch-all-200 servers (they'd 4xx/200 the bogus
+    # path too).
+    if not out["is_sap_icm"] and _sap_icf_differential(path_status):
+        out["is_sap_icm"] = True
+        out["evidence"] = out["evidence"] or "sap_icf_paths_routed"
+
     if out["is_wd"]:
         return out
 
@@ -6205,8 +6249,8 @@ def fingerprint_web_dispatcher(host: str, port: int,
     # so the operator sees we hit *something* SAP, just not specifically
     # a WD.
     if out["is_sap_icm"]:
-        out["confidence"] = "low"
-        out["evidence"] = "sap_icm_err_id_present"
+        out["confidence"] = out["confidence"] or "low"
+        out["evidence"] = out["evidence"] or "sap_icm_err_id_present"
     return out
 
 
