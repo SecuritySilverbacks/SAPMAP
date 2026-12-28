@@ -33,7 +33,7 @@ import modules  # noqa: F401 — registers package paths
 from sap_login_screen_texts import (
     _decode_dyn_text, _to_str, collect_text_info, walk_items,
     fetch_login_items,
-    DIAG_ITEM_APPL, DIAG_ITEM_APPL4, DIAG_ITEM_EOM,
+    DIAG_ITEM_APPL, DIAG_ITEM_APPL4, DIAG_ITEM_EOM, DIAG_ITEM_XMLBLOB,
     DIAG_APPL_DYNT, DIAG_DYNT_ATOM, DIAG_APPL_ST_R3INFO,
     DIAG_R3INFO_DBNAME,
 )
@@ -426,3 +426,65 @@ def test_diag_error_compressed_reports_number_not_noise(monkeypatch, capsys):
     assert mod.fetch_login_items("h", 3200, _opts(), "t") is None
     out = capsys.readouterr().out
     assert "err_no=7" in out
+
+
+# ---------------------------------------------------------------------------
+# A response truncated mid item-length field must not crash the item walk.
+# walk_items already breaks cleanly on a truncated APPL iid/sid header
+# (``if i + 2 > n: break``), but the 2-/4-byte length field read right after
+# it used an unguarded struct.unpack_from, so a reply cut inside that field
+# raised struct.error.  struct.error is not a ValueError, so it slipped past
+# the ``except ValueError`` guard in fetch_login_items and killed the whole
+# background scan task, the exact failure that guard exists to stop.
+# ---------------------------------------------------------------------------
+
+def test_walk_items_breaks_on_truncated_appl_length():
+    # One complete APPL item, then a second APPL whose !H length field is
+    # cut to a single byte.  Walk must keep the good item and stop.
+    header = bytes(8)  # err_no=0, compress=0
+    good = bytes([DIAG_ITEM_APPL, 0x01, 0x02]) + struct.pack("!H", 2) + b"AB"
+    truncated = bytes([DIAG_ITEM_APPL, 0x01, 0x02]) + b"\x00"
+    items = list(walk_items(header + good + truncated))
+    assert items == [(DIAG_ITEM_APPL, 0x01, 0x02, b"AB")]
+
+
+def test_walk_items_breaks_on_truncated_appl4_length():
+    # APPL4 needs a 4-byte !I length; only 2 bytes remain.
+    header = bytes(8)
+    truncated = bytes([DIAG_ITEM_APPL4, 0x01, 0x02]) + b"\x00\x00"
+    assert list(walk_items(header + truncated)) == []
+
+
+def test_walk_items_breaks_on_truncated_xmlblob_length():
+    # XMLBLOB reads a 4-byte !I length with no iid/sid; only 2 bytes remain.
+    header = bytes(8)
+    truncated = bytes([DIAG_ITEM_XMLBLOB]) + b"\x00\x00"
+    assert list(walk_items(header + truncated)) == []
+
+
+def test_fetch_login_items_survives_truncated_response(monkeypatch):
+    # End-to-end at the production entry point: a reply truncated mid
+    # length-field must return the parsed-so-far items, never let
+    # struct.error escape the _bg worker.
+    import sap_login_screen_texts as mod
+    import types
+
+    class _FakeSock:
+        def close(self):
+            pass
+
+    good = bytes([mod.DIAG_ITEM_APPL, mod.DIAG_APPL_ST_USER,
+                  mod.DIAG_USER_LANGUAGE]) + struct.pack("!H", 44) + b"E" * 44
+    truncated = bytes([mod.DIAG_ITEM_APPL, 0x01, 0x02]) + b"\x00"
+    frame = bytes(8) + good + truncated  # >= 50 B, err_no=0, uncompressed
+
+    monkeypatch.setattr(mod, "_diag_connect",
+                        lambda h, p, t, saprouter="": _FakeSock())
+    monkeypatch.setattr(mod, "ni_send", lambda s, d: None)
+    monkeypatch.setattr(mod, "ni_recv", lambda s, t: frame)
+
+    opts = types.SimpleNamespace(route_string="", timeout=1, verbose=False)
+    items = mod.fetch_login_items("10.0.0.1", 3200, opts, "term01")
+    assert items is not None
+    assert (mod.DIAG_ITEM_APPL, mod.DIAG_APPL_ST_USER,
+            mod.DIAG_USER_LANGUAGE, b"E" * 44) in items
