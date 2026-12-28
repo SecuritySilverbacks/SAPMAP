@@ -548,6 +548,14 @@ body {
 .detail-row { display: flex; font-size: 12px; padding: 2px 0; }
 .detail-key { color: #8b949e; width: 100px; flex-shrink: 0; }
 .detail-val { color: #e6edf3; word-break: break-all; }
+/* TLS/PQC posture rows (#381): the key is a long host:port(service) label,
+   not a short field name, so stack it over the value instead of forcing it
+   into the fixed-width .detail-key column (which overflowed and overlapped
+   the value). */
+.tls-posture-row { padding: 3px 0; border-bottom: 1px solid rgba(240,246,252,0.06); }
+.tls-posture-row:last-child { border-bottom: 0; }
+.tls-posture-loc { color: #8b949e; font-size: 11px; font-family: monospace; word-break: break-all; }
+.tls-posture-val { font-size: 11px; font-family: monospace; word-break: break-all; margin-top: 1px; }
 .finding-item {
   padding: 4px 8px; margin: 2px 0; border-radius: 4px;
   font-size: 11px; border-left: 3px solid;
@@ -13269,7 +13277,7 @@ function showDetails(sid, opts) {
         const port = pPort(k, e), host = pHost(k, e);
         const loc = host ? host + ':' + port : String(port);
         if (!e.reachable) {
-          rows += '<div class="detail-row"><span class="detail-key">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="color:#8b949e">unreachable</span></div>';
+          rows += '<div class="tls-posture-row"><div class="tls-posture-loc">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</div><div class="tls-posture-val" style="color:#8b949e">unreachable</div></div>';
           return;
         }
         const cls = e.classification || '';
@@ -13285,7 +13293,7 @@ function showDetails(sid, opts) {
         const certRow = e.cert_curve
           ? ' · cert ' + escHtml(e.cert_curve) + (e.cert_weak_curve ? ' &#9888;' : '')
           : '';
-        rows += '<div class="detail-row"><span class="detail-key" title="Negotiated TLS version + key-exchange group (and certificate curve) on this host:port.">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</span><span class="detail-val" style="font-family:monospace;font-size:11px;color:' + color + '">' + escHtml(ver) + ' · ' + escHtml(note) + certRow + '</span></div>';
+        rows += '<div class="tls-posture-row" title="Negotiated TLS version + key-exchange group (and certificate curve) on this host:port."><div class="tls-posture-loc">' + escHtml(loc) + ' (' + escHtml(e.service || 'tls') + ')</div><div class="tls-posture-val" style="color:' + color + '">' + escHtml(ver) + ' · ' + escHtml(note) + certRow + '</div></div>';
       });
       const title = anyWeak
         ? '&#128274; TLS / post-quantum posture: review'
