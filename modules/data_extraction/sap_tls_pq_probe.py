@@ -551,14 +551,25 @@ def _classify(out: dict) -> str:
     return CLASS_CLASSICAL
 
 
-def write_loot(sid: str, port: int, payload: dict) -> str:
-    """Persist a per-port posture result as 0600 JSON under
-    ``loot/tls_pqc/<SID>/``.  Returns the absolute path (or '' on failure)."""
+def _safe_host(host: str) -> str:
+    """Filesystem-safe token for a host in a loot filename (IPv6 colons,
+    SAProuter-prefixed names, etc. collapse to '_')."""
+    return "".join(c if (c.isalnum() or c in ".-") else "_"
+                   for c in (host or "")) or "nohost"
+
+
+def write_loot(sid: str, port: int, payload: dict, host: str = "") -> str:
+    """Persist a per-(host,port) posture result as 0600 JSON under
+    ``loot/tls_pqc/<SID>/``.  The filename carries the host so an HA pair
+    exposing the SAME TLS port on different hosts (#255/#246) does not
+    collide.  Returns the absolute path (or '' on failure)."""
     try:
         from sapmap_state import ensure_loot_dir
         base = ensure_loot_dir(os.path.join("tls_pqc", sid))
         import json
-        path = os.path.join(base, f"tlsscan_{port}_{_utc_ts_slug()}.json")
+        fname = (f"tlsscan_{_safe_host(host)}_{port}_{_utc_ts_slug()}.json"
+                 if host else f"tlsscan_{port}_{_utc_ts_slug()}.json")
+        path = os.path.join(base, fname)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
         try:
@@ -591,10 +602,21 @@ _ATTACK_CAPABILITY = "discovery.tls_pq_posture"
 
 
 def _node_tls_ports(node) -> list:
-    """Return sorted ``[(port_int, service_label), ...]`` for the node's
-    TLS-capable ports, de-duplicated by port."""
+    """Return sorted ``[(host, port_int, service_label), ...]`` for the
+    node's TLS-capable ports, de-duplicated by **(host, port)**.
+
+    Keying by (host, port) — not the bare port — preserves the
+    host-travels-with-port invariant (#255/#246): a distributed node whose
+    instances expose the SAME TLS port on DIFFERENT hosts (e.g. an HA
+    app-server pair both on instance 00 → icm_https 44300 on two boxes)
+    yields BOTH endpoints, so both get probed instead of the second being
+    collapsed into the first.  The per-instance host is resolved inline
+    (hostname → ip → node.ip → node.hostname), mirroring
+    ``sap_sicf_enum._icm_candidates``."""
     seen: dict = {}
     for inst in getattr(node, "instances", None) or []:
+        inst_host = (getattr(inst, "hostname", "") or getattr(inst, "ip", "")
+                     or getattr(node, "ip", "") or getattr(node, "hostname", ""))
         for p, label in (getattr(inst, "ports", None) or {}).items():
             # The scanner stores some port labels as dicts (e.g. a restored
             # gateway: {"service": "gateway", "instance_nr": "00"}); coerce to
@@ -607,35 +629,51 @@ def _node_tls_ports(node) -> list:
                 continue
             if label in _TLS_SERVICE_LABELS:
                 try:
-                    seen.setdefault(int(p), label)
+                    seen.setdefault((inst_host, int(p)), label)
                 except (TypeError, ValueError):
                     continue
-    return sorted(seen.items())
+    return [(h, p, lbl) for (h, p), lbl in sorted(seen.items())]
 
 
-def _port_host(node, port: int) -> str:
-    """Host of the instance that owns ``port`` (host-travels-with-port,
-    issue #255/#246); falls back to the node's reachable ip/hostname."""
-    for inst in getattr(node, "instances", None) or []:
-        ports = getattr(inst, "ports", None) or {}
-        if port in ports or str(port) in ports:
-            h = getattr(inst, "hostname", "") or getattr(inst, "ip", "")
-            if h:
-                return h
-    return getattr(node, "ip", "") or getattr(node, "hostname", "")
+def posture_entry_port(key, entry) -> int:
+    """Port of a ``node.tls_posture`` entry.  New entries carry ``port`` in
+    the value dict (#381 PR6); a pre-PR6 state file keyed the dict by the bare
+    int port with no ``host`` — so fall back to the key (int, or the tail of a
+    ``host:port`` composite) when the value lacks it."""
+    if isinstance(entry, dict) and entry.get("port") is not None:
+        try:
+            return int(entry["port"])
+        except (TypeError, ValueError):
+            pass
+    try:
+        return int(key)
+    except (TypeError, ValueError):
+        tail = str(key).rsplit(":", 1)[-1]
+        return int(tail) if tail.isdigit() else 0
+
+
+def posture_entry_host(key, entry) -> str:
+    """Host of a ``node.tls_posture`` entry (value ``host`` first, then the
+    head of a ``host:port`` composite key); '' for a pre-PR6 bare-int key."""
+    if isinstance(entry, dict) and entry.get("host"):
+        return entry["host"]
+    s = str(key)
+    return s.rsplit(":", 1)[0] if ":" in s else ""
 
 
 def integrate_tls_pq_posture(node, state=None, *, probe=None, saprouter=None,
                              timeout: float = 4.0) -> dict:
-    """Probe every TLS-capable port on ``node``, stamp ``node.tls_posture``
-    and emit posture findings.  ``probe`` is injectable for tests.  Returns
-    the ``{port: posture}`` map just resolved.  Never raises."""
+    """Probe every TLS-capable (host, port) on ``node``, stamp
+    ``node.tls_posture`` and emit posture findings.  ``probe`` is injectable
+    for tests.  Returns the ``{"host:port": posture}`` map just resolved —
+    keyed by (host, port) so an HA pair sharing a TLS port across two hosts
+    (#255/#246) keeps BOTH postures instead of the second overwriting the
+    first.  Never raises."""
     sid = getattr(node, "sid", "?")
     probe = probe or probe_tls_pq
     sr = saprouter if saprouter is not None else (getattr(node, "saprouter", "") or "")
     results: dict = {}
-    for port, label in _node_tls_ports(node):
-        host = _port_host(node, port)
+    for host, port, label in _node_tls_ports(node):
         try:
             r = probe(host, port, saprouter=sr, timeout=timeout)
         except Exception as e:   # defence in depth — probe itself never raises
@@ -643,18 +681,25 @@ def integrate_tls_pq_posture(node, state=None, *, probe=None, saprouter=None,
                  "classification": CLASS_UNREACHABLE}
         r["service"] = label
         r["port"] = port
-        results[port] = r
+        r["host"] = host
+        results[f"{host}:{port}" if host else str(port)] = r
         try:
-            write_loot(sid, port, r)
+            write_loot(sid, port, r, host=host)
         except Exception:
             pass
     try:
-        merged = dict(getattr(node, "tls_posture", None) or {})
+        # Merge, but drop any prior entry for a port we just re-probed: a
+        # pre-#381-PR6 state file keyed posture by the bare int port, so
+        # without this a re-probe would leave a stale int-keyed duplicate
+        # (and mixed int/str keys) beside the new "host:port" entry.
+        new_ports = {r.get("port") for r in results.values()}
+        merged = {k: v for k, v in (getattr(node, "tls_posture", None) or {}).items()
+                  if posture_entry_port(k, v) not in new_ports}
         merged.update(results)
         node.tls_posture = merged
     except Exception:
         pass
-    print(f"[+] {sid}: TLS/PQC posture — probed {len(results)} TLS port(s)")
+    print(f"[+] {sid}: TLS/PQC posture — probed {len(results)} TLS endpoint(s)")
     try:
         flag_tls_pq_posture(node, state)
     except Exception as e:
@@ -673,14 +718,21 @@ def flag_tls_pq_posture(node, state=None) -> list:
         return []
 
     emitted = []
-    for port, p in sorted((getattr(node, "tls_posture", None) or {}).items()):
+    items = sorted(
+        (getattr(node, "tls_posture", None) or {}).items(),
+        key=lambda kv: (posture_entry_port(kv[0], kv[1]),
+                        posture_entry_host(kv[0], kv[1])))
+    for key, p in items:
         if not isinstance(p, dict) or not p.get("reachable"):
             continue
+        port = posture_entry_port(key, p)
+        host = posture_entry_host(key, p)
         label = p.get("service", "")
         is_hostagent = label in _HOSTAGENT_LABELS
         ver = p.get("tls_version", "") or "?"
         grp = p.get("group_name", "") or "?"
-        where = f":{port} ({label or 'tls'})"
+        loc = f"{host}:{port}" if host else f":{port}"
+        where = f"{loc} ({label or 'tls'})"
 
         # --- primary version / key-exchange posture ---
         if p.get("classification") == CLASS_LEGACY:
@@ -691,7 +743,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"protection.  Disable 1.0/1.1; require TLS 1.2+ (AEAD/PFS) "
                 f"and TLS 1.3 where the kernel supports it.",
                 ref="tls.legacy_version", attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "tls_version": ver})
+                meta={"port": port, "host": host, "service": label, "tls_version": ver})
         elif p.get("pq_hybrid"):
             rec = emit_finding(
                 "INFO", sid,
@@ -699,7 +751,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"{where} — this endpoint IS protected against harvest-now-"
                 f"decrypt-later.",
                 ref="tls.pq_ready", attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "group": grp,
+                meta={"port": port, "host": host, "service": label, "group": grp,
                       "tls_version": ver})
         elif is_hostagent and not p.get("tls13_capable"):
             # EXPECTED: the SAP Host Agent does not support TLS 1.3 at all.
@@ -712,7 +764,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"a server misconfiguration.",
                 ref="tls.hostagent_tls12_expected",
                 attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "tls_version": ver,
+                meta={"port": port, "host": host, "service": label, "tls_version": ver,
                       "expected": True})
         elif p.get("tls13_capable"):
             rec = emit_finding(
@@ -723,7 +775,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"PQ-hybrid group (CommonCryptoLib EC_X25519MLKEM768, 8.6.x, "
                 f"engages automatically on TLS 1.3 when both ends support it).",
                 ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "group": grp,
+                meta={"port": port, "host": host, "service": label, "group": grp,
                       "tls_version": ver, "tls13": True})
         elif p.get("tls13_proven_absent"):
             # Connection (a) actively answered our TLS-1.3-only ClientHello
@@ -738,7 +790,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"Upgrade to a kernel/CommonCryptoLib that does TLS 1.3 (AS "
                 f"ABAP: ABAP Platform 2023 / Kernel 7.93 PL84+ / CCL 8.5.55+).",
                 ref="tls.no_pq_hybrid", attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "tls_version": ver,
+                meta={"port": port, "host": host, "service": label, "tls_version": ver,
                       "tls13": False})
         else:
             # Connection (a) gave no usable answer and the fallback handshake
@@ -756,7 +808,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"protection.",
                 ref="tls.tls13_unconfirmed",
                 attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "tls_version": ver,
+                meta={"port": port, "host": host, "service": label, "tls_version": ver,
                       "tls13": False, "indeterminate": True})
         if rec:
             emitted.append(rec)
@@ -773,7 +825,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"endpoint cannot be both PQ-hybrid and free of 256-bit curves.",
                 ref="tls.weak_curve_negotiated",
                 attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label, "group": grp})
+                meta={"port": port, "host": host, "service": label, "group": grp})
             if rec:
                 emitted.append(rec)
 
@@ -788,7 +840,7 @@ def flag_tls_pq_posture(node, state=None) -> list:
                 f"keys from 2027-03-15.  Plan a P-384/P-521 (or RSA-3K) "
                 f"re-issue.",
                 ref="tls.cert_weak_curve", attack_capability=_ATTACK_CAPABILITY,
-                meta={"port": port, "service": label,
+                meta={"port": port, "host": host, "service": label,
                       "cert_curve": p.get("cert_curve", ""),
                       "cert_sig_alg": p.get("cert_sig_alg", "")})
             if rec:

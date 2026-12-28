@@ -5626,19 +5626,27 @@ def _html_tls_posture_section(state: SAPMAPState) -> str:
     endpoint is protected against harvest-now-decrypt-later.  Returns ``''``
     when no node carries a resolved posture so the section is omitted.
     """
+    from sap_tls_pq_probe import posture_entry_port, posture_entry_host
     rows = []
     n_sys = 0
     n_weak = 0
     for sid in sorted((state.nodes or {}).keys()):
         n = (state.nodes or {}).get(sid)
         posture = getattr(n, "tls_posture", None) or {}
-        reachable = {p: e for p, e in posture.items()
-                     if isinstance(e, dict) and e.get("reachable")}
+        # Posture is keyed by (host, port) (#381 PR6) so an HA pair sharing a
+        # TLS port across two hosts shows both rows; read port/host from the
+        # entry value (with a pre-PR6 bare-int-key fallback) and sort on them.
+        reachable = [(k, e) for k, e in posture.items()
+                     if isinstance(e, dict) and e.get("reachable")]
         if not reachable:
             continue
         n_sys += 1
-        for port in sorted(reachable, key=lambda x: int(x) if str(x).isdigit() else 0):
-            e = reachable[port]
+        reachable.sort(key=lambda kv: (posture_entry_port(kv[0], kv[1]),
+                                       posture_entry_host(kv[0], kv[1])))
+        for key, e in reachable:
+            port = posture_entry_port(key, e)
+            host = posture_entry_host(key, e)
+            loc = f"{host}:{port}" if host else str(port)
             cls = e.get("classification", "")
             grp = e.get("group_name") or "—"
             ver = e.get("tls_version") or "—"
@@ -5663,7 +5671,7 @@ def _html_tls_posture_section(state: SAPMAPState) -> str:
             rows.append(
                 f'<tr>'
                 f'<td class="mono"><b>{_hesc(sid)}</b></td>'
-                f'<td class="mono" style="font-size:11px">{_hesc(str(port))} '
+                f'<td class="mono" style="font-size:11px">{_hesc(loc)} '
                 f'({_hesc(e.get("service") or "tls")})</td>'
                 f'<td class="mono" style="font-size:11px">{_hesc(ver)}</td>'
                 f'<td class="mono" style="font-size:11px">{_hesc(grp)}</td>'

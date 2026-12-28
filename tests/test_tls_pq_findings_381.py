@@ -185,7 +185,8 @@ def test_node_tls_ports_selects_only_tls_labels():
                                 ports={44300: "icm_https", 3200: "dispatcher",
                                        50014: "sapstartsrv_s", 8000: "icm_http"})]
     ports = tp._node_tls_ports(n)
-    assert ports == [(44300, "icm_https"), (50014, "sapstartsrv_s")]
+    # (host, port, label) triples, de-duplicated by (host, port) (#381 PR6)
+    assert ports == [("h1", 44300, "icm_https"), ("h1", 50014, "sapstartsrv_s")]
 
 
 def test_node_tls_ports_tolerates_dict_labels():
@@ -199,7 +200,7 @@ def test_node_tls_ports_tolerates_dict_labels():
         50014: {"service": "sapstartsrv_s"},                 # dict, TLS label
     })]
     ports = tp._node_tls_ports(n)      # must not raise
-    assert ports == [(44300, "icm_https"), (50014, "sapstartsrv_s")]
+    assert ports == [("h1", 44300, "icm_https"), ("h1", 50014, "sapstartsrv_s")]
 
 
 def test_integrate_stamps_and_emits_and_respects_port_host():
@@ -216,8 +217,11 @@ def test_integrate_stamps_and_emits_and_respects_port_host():
                 "group_name": "secp384r1", "classification": tp.CLASS_CLASSICAL}
 
     out = tp.integrate_tls_pq_posture(n, probe=_stub)
-    assert 44300 in out
-    assert n.tls_posture[44300]["service"] == "icm_https"
+    # posture is keyed by (host, port) now (#381 PR6)
+    assert "icm-host:44300" in out
+    assert n.tls_posture["icm-host:44300"]["service"] == "icm_https"
+    assert n.tls_posture["icm-host:44300"]["host"] == "icm-host"
+    assert n.tls_posture["icm-host:44300"]["port"] == 44300
     # host-travels-with-port: the instance host, not node.ip
     assert seen_hosts == ["icm-host"]
     assert "tls.no_pq_hybrid" in _refs()
@@ -230,3 +234,64 @@ def test_integrate_no_tls_ports_is_noop():
     out = tp.integrate_tls_pq_posture(n, probe=lambda *a, **k: {})
     assert out == {}
     assert not snapshot()
+
+
+def test_integrate_probes_both_hosts_for_shared_port():
+    # Host-travels-with-port (#255/#246 → #381 PR6): an HA app-server pair
+    # exposing the SAME TLS port (icm_https 44300) on DIFFERENT hosts must
+    # both be probed and both retained — not collapsed by bare port int,
+    # which would drop the second host's posture entirely.
+    clear_findings()
+    n = SAPNode(sid="S4H", ip="10.0.0.9")
+    n.instances = [
+        InstanceInfo(instance_nr="00", hostname="app-a",
+                     ports={44300: "icm_https"}),
+        InstanceInfo(instance_nr="00", hostname="app-b",
+                     ports={44300: "icm_https"}),
+    ]
+    seen = []
+
+    def _stub(host, port, *, saprouter="", timeout=4.0, tls_verify=False):
+        seen.append((host, port))
+        return {"reachable": True, "tls_version": "TLSv1.3",
+                "tls13_capable": True, "pq_hybrid": False,
+                "group_name": "secp384r1", "classification": tp.CLASS_CLASSICAL}
+
+    out = tp.integrate_tls_pq_posture(n, probe=_stub)
+    # BOTH hosts probed on the shared port …
+    assert sorted(seen) == [("app-a", 44300), ("app-b", 44300)]
+    # … and BOTH land in node.tls_posture under distinct (host, port) keys.
+    assert set(out) == {"app-a:44300", "app-b:44300"}
+    assert set(n.tls_posture) == {"app-a:44300", "app-b:44300"}
+    assert n.tls_posture["app-a:44300"]["host"] == "app-a"
+    assert n.tls_posture["app-b:44300"]["host"] == "app-b"
+    assert n.tls_posture["app-b:44300"]["port"] == 44300
+    # one finding per host (two endpoints on the same port → two findings)
+    assert len([f for f in snapshot()
+                if f.get("ref") == "tls.no_pq_hybrid"]) == 2
+    hosts_in_meta = {f["meta"].get("host") for f in snapshot()
+                     if f.get("ref") == "tls.no_pq_hybrid"}
+    assert hosts_in_meta == {"app-a", "app-b"}
+
+
+def test_integrate_reprobe_supersedes_legacy_int_key():
+    # A pre-#381-PR6 state file keyed posture by the bare int port.  A
+    # re-probe must REPLACE that entry, not leave a stale int-keyed duplicate
+    # (which would also produce a mixed int/str key dict that crashes sorting).
+    clear_findings()
+    n = SAPNode(sid="S4H", ip="10.0.0.9")
+    n.instances = [InstanceInfo(instance_nr="00", hostname="h1",
+                                ports={44300: "icm_https"})]
+    n.tls_posture = {44300: {"reachable": True, "service": "icm_https",
+                             "port": 44300, "tls_version": "TLSv1.2",
+                             "classification": tp.CLASS_TLS12_ONLY}}
+
+    def _stub(host, port, *, saprouter="", timeout=4.0, tls_verify=False):
+        return {"reachable": True, "tls_version": "TLSv1.3",
+                "tls13_capable": True, "pq_hybrid": True,
+                "group_name": "X25519MLKEM768",
+                "classification": tp.CLASS_PQ_HYBRID}
+
+    tp.integrate_tls_pq_posture(n, probe=_stub)
+    assert set(n.tls_posture) == {"h1:44300"}          # no stale int 44300
+    assert n.tls_posture["h1:44300"]["pq_hybrid"] is True
