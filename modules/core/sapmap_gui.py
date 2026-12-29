@@ -11989,7 +11989,21 @@ def create_app(api: SAPMAPApi) -> Bottle:
         the replayable cookie is deliberately NOT echoed here."""
         response.content_type = "application/json"
         lst = _ascs_gw_listener_get(sid)
-        return json.dumps(_ascs_gw_capture_summary(lst))
+        summ = _ascs_gw_capture_summary(lst)
+        # Mirror capture_start / capture_stop: emit a status line to stdout so
+        # the operator sees output in the terminal.  This is the only capture
+        # action that is a pure read, and before this it printed nothing (and
+        # the GUI discarded the JSON), so clicking it looked like a no-op.
+        if summ.get("listening"):
+            print(f"[*] {sid}: ASCS_GW capture status — listening on "
+                  f"{summ['bind']}; {summ['captured_tickets']} ticket(s), "
+                  f"{summ['raw_captures']} frame(s), "
+                  f"{summ['captured_credentials']} logon(s), "
+                  f"{summ['captured_hashes']} hash(es)")
+        else:
+            print(f"[*] {sid}: ASCS_GW capture status — no listener running "
+                  f"(arm it with 'Arm ASCS_GW Capture Listener' first)")
+        return json.dumps(summ)
 
     @app.route("/api/node/<sid>/cve_2026_58240_capture_start", method="POST")
     def node_cve_2026_58240_capture_start(sid):
