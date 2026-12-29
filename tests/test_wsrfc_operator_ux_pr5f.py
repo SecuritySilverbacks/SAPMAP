@@ -454,7 +454,11 @@ def test_canonical_label_matches_across_surfaces():
     rfc_src = (Path(__file__).resolve().parent.parent / "modules" /
                "discovery" / "sapmap_rfc.py").read_text()
     # Ctx-menu item text uses the canonical label (not "insecure toggle").
-    assert "&#128273; Trust wsRFC cert for this host</div>" in gui_src
+    # Icon unified to the gear (&#9881;) in the 2026-12-29 Settings-submenu
+    # consistency pass (all Settings items share the gear except the
+    # Enable/Disable-wsRFC on/off pair); the canonical LABEL is what matters
+    # for the ⌘F-the-error-quote workflow.
+    assert "&#9881; Trust wsRFC cert for this host</div>" in gui_src
     # Error message quotes the canonical label.
     assert "'Trust wsRFC cert for this host'" in rfc_src
 

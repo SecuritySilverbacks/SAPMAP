@@ -1456,7 +1456,7 @@ body {
     <div class="ctx-sub">
       <div class="ctx-item" data-action="deep_scan">&#128260; Deep Scan (full SAPology)</div>
       <div class="ctx-item" data-action="standard_scan">&#128270; Standard Scan (fingerprint host)</div>
-      <div class="ctx-item" data-action="standard_scan_all_ports" title="Issue #321: probe every TCP port 1-65535 on this host (slow).  Catches SAP listeners on non-canonical ports (HANA XSA on 25000, custom ICM remaps).  Budget ~1-2 min on LAN.">&#128269; Standard Scan — ALL ports (slow)</div>
+      <div class="ctx-item" data-action="standard_scan_all_ports" title="Issue #321: probe every TCP port 1-65535 on this host (slow).  Catches SAP listeners on non-canonical ports (HANA XSA on 25000, custom ICM remaps).  Budget ~1-2 min on LAN.">&#128270; Standard Scan — ALL ports (slow)</div>
       <div class="ctx-item write-op" data-action="analyse_capabilities">&#128201; Analyse User Capabilities</div>
       <div class="ctx-item" data-action="rfc_system_info">&#128225; RFC System Info</div>
       <div class="ctx-item" data-action="discover_app_servers" title="Ask this system's Message Server (public port 36NN) for its application-server list">&#128225; Discover Application Server nodes</div>
@@ -1482,9 +1482,9 @@ body {
       <div class="ctx-item" data-action="enum_clients">&#128202; Enumerate Clients</div>
       <div class="ctx-item write-op" data-action="client_roles">&#128202; Retrieve Client Roles</div>
       <div class="ctx-item write-op" data-action="default_creds">&#9888; Check Default Accounts</div>
-      <div class="ctx-item" data-action="check_router_info">&#128268; Check SAProuter Info Leak</div>
-      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Tracked as CVE-2026-120179 (SAP Note 3830809); the fix is to enforce the MS ACLs — set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128268; CVE-2026-120179 — Check MS Info Disclosure (text/dump ACL)</div>
-      <div class="ctx-item" data-action="scan_logon_banners" title="DIAG logon-banner secret scan (issue #68).  Opens one DIAG session to the dispatcher (32XX), scrapes the login screen's DYNT atom text — the message admins typically put there (support contacts, service account hints, maintenance notes, QR links, etc.) — and runs the result through the sap_logon_text_secrets regex catalogue.  Flags admin-posted credentials (user/password adjacency across EN/DE/ES/NL, SAP*/DDIC/EARLYWATCH names near a password label), AWS keys / private keys / JWTs / bearer tokens, email addresses, phone numbers and infra IPs.  Raw banner text + findings JSON land in loot/logon_banners/&lt;SID&gt;/ per scan; CRITICAL/HIGH hits bubble into the findings bus and the top banner.  Operator textarea on the modal accepts additional regex (one per line, optional 'SEV:' prefix) for tenant-specific keywords.">&#128269; Scan Logon Banner for Secrets</div>
+      <div class="ctx-item" data-action="check_router_info">&#128270; Check SAProuter Info Leak</div>
+      <div class="ctx-item" data-action="check_ms_info_leak" title="Message Server text/dump info disclosure.  Sends HTTP GET /msgserver/text/dump?3=1 (ms/* profile parameters) and ?8=1 (kernel release + git hash) to the MS HTTP port (81NN).  When the MS ACL is at its default (unset) the response contains the ENTIRE ms/* profile — timeouts, HTTP handler config, ACL settings, log-file paths — plus precise kernel PL and Git commit hash.  Raw dumps land in loot/msinfo/ per system; the finding is HIGH.  Tracked as CVE-2026-120179 (SAP Note 3830809); the fix is to enforce the MS ACLs — set ms/acl_info + ms/HTTP/acl_info (SAP Notes 1421005, 2696233).">&#128270; CVE-2026-120179 — Check MS Info Disclosure (text/dump ACL)</div>
+      <div class="ctx-item" data-action="scan_logon_banners" title="DIAG logon-banner secret scan (issue #68).  Opens one DIAG session to the dispatcher (32XX), scrapes the login screen's DYNT atom text — the message admins typically put there (support contacts, service account hints, maintenance notes, QR links, etc.) — and runs the result through the sap_logon_text_secrets regex catalogue.  Flags admin-posted credentials (user/password adjacency across EN/DE/ES/NL, SAP*/DDIC/EARLYWATCH names near a password label), AWS keys / private keys / JWTs / bearer tokens, email addresses, phone numbers and infra IPs.  Raw banner text + findings JSON land in loot/logon_banners/&lt;SID&gt;/ per scan; CRITICAL/HIGH hits bubble into the findings bus and the top banner.  Operator textarea on the modal accepts additional regex (one per line, optional 'SEV:' prefix) for tenant-specific keywords.">&#128270; Scan Logon Banner for Secrets</div>
       <div class="ctx-item" data-action="router_scan">&#128270; Scan Internally via SAProuter</div>
     </div>
   </div>
@@ -1499,7 +1499,6 @@ body {
       <div class="ctx-item" data-action="betrusted">&#128272; Betrusted — Inject Trusted IP (10KBLAZE)</div>
       <div class="ctx-item" data-action="create_user_betrusted">&#128272; Create User (10KBLAZE Full Chain)</div>
       <div class="write-op ctx-item" data-action="set_attacker_ip" title="Override the attacker IP that 10KBLAZE / betrusted injects into the Gateway trust list.  Only needed when SAPMAP runs behind a SNAT'ing router (VPN / Docker-bridge / off-subnet host) — the auto-detect returns your LOCAL IP, but the GW sees the SNAT'd apparent source IP and the trust check fails even on a vulnerable kernel.  Set this to the IP the TARGET sees you as.">&#128269; Set 10KBLAZE Attacker IP (NAT override)&hellip;</div>
-      <div class="write-op ctx-item" data-action="set_gw_source_ip" title="Pin the source IP declared as the GW SAPXPG F_SAP_INIT ncpic_lu (what the gateway's reginfo matches registrations against).  DISTINCT from the 10KBLAZE attacker IP above — that one feeds the MS-betrusted trust list.  Needed when the GW SAPXPG exploit is tunnelled through a SAProuter/NAT: the gateway sees the router's IP as the peer, so the auto-detected LOCAL IP won't match a router-pinned reginfo — F_SAP_INIT silently fails and Step 3 hangs.  Set this to the gateway-visible IP (usually the SAProuter's own IP).  Blank = auto-detect (correct for a direct connection).">&#128272; Set GW Source IP (SAProuter/NAT)&hellip;</div>
       <div class="ctx-item" data-action="create_user_java">&#128100; Create User (Java UME)</div>
       <div class="ctx-item" data-action="exploit_cve_31324_drop">&#128272; CVE-2025-31324 — Drop JSP Webshell</div>
       <div class="ctx-item" data-action="exploit_cve_42884_drop" title="Drop a JSP webshell via one CVE-2025-42884 blind fire.  Writes the tiny (838 B) JSP to the derived irj/root with a single PowerShell -EncodedCommand WriteAllBytes, then verifies it over HTTP.  Afterwards the OS Command Terminal, File Browser and Create-User (Java UME) all work with CAPTURED output through that webshell.  Windows targets only (the single-shot write is Windows-specific).  Remember to remove the file when done.">&#128272; CVE-2025-42884 — Drop JSP Webshell</div>
@@ -1532,9 +1531,9 @@ body {
       <div class="ctx-item" data-action="create_tcpip">&#128279; Create TCP/IP Dest (sapxpg)</div>
       <div class="ctx-item" data-action="os_terminal">&#128187; OS Command Terminal</div>
       <div class="ctx-item" data-action="file_browser">&#128193; File Browser (upload / download)</div>
-      <div class="ctx-item" data-action="reverse_shell">&#128279; Reverse Shell</div>
+      <div class="ctx-item" data-action="reverse_shell">&#128421;&#65039; Reverse Shell</div>
       <div class="ctx-item" data-action="import_transport">&#128230; Import Local Transport (zip)</div>
-      <div class="ctx-item" data-action="tms_propagate" style="color:#f0883e">&#127919; Propagate Transport across TMS Domain</div>
+      <div class="ctx-item" data-action="tms_propagate">&#127919; Propagate Transport across TMS Domain</div>
       <div class="ctx-sep"></div>
       <!-- MYSAPSSO2 ticket-forgery workflow.  The SSO2 profile
            pre-flight check used to be its own menu entry; it now
@@ -1688,16 +1687,21 @@ body {
       <div class="ctx-item" data-action="set_db_type">&#9881; Set DB Type</div>
       <div class="ctx-item" data-action="set_os_type">&#9881; Set OS Type</div>
       <div class="ctx-item" data-action="set_instance_nr">&#9881; Set Instance Number</div>
-      <div class="ctx-item" data-action="set_saprouter">&#128268; Set SAProuter</div>
-      <div class="ctx-item" data-action="set_snc_name">&#128272; Add SNC Name</div>
-      <div class="ctx-item" data-action="use_pse_as_snc" title="Use this box's looted SAPSYS.pse as our SNC client identity (#137). Only shown when a PSE from this node is in the wallet.">&#128273; Use this PSE as SNC identity</div>
-      <div class="ctx-item" data-action="set_telnet_override">&#128279; Set Telnet Endpoint (SSH tunnel)</div>
-      <div class="ctx-item" data-action="set_wsrfc_override" title="Set a per-node WebSocket-RFC endpoint override.  Bare path (e.g. /other/rfc) replaces the default /sap/bc/rfc.  A full URL (wss://proxy:443/alt) overrides host, port AND path — useful for reverse-proxy or BTP routing.  Empty or '-' clears.">&#128279; Set WSRFC URL Override</div>
+      <div class="ctx-item" data-action="set_saprouter">&#9881; Set SAProuter</div>
+      <!-- Set GW Source IP lives here (Settings), not Exploitation: it only
+           pins a local config field (the F_SAP_INIT ncpic_lu the GW SAPXPG
+           exploit declares) and never touches the target.  Keeps write-op so
+           the --read-only gate still matches its WRITE route. -->
+      <div class="write-op ctx-item" data-action="set_gw_source_ip" title="Pin the source IP declared as the GW SAPXPG F_SAP_INIT ncpic_lu (what the gateway's reginfo matches registrations against).  DISTINCT from the 10KBLAZE attacker IP (Exploitation submenu) — that one feeds the MS-betrusted trust list.  Needed when the GW SAPXPG exploit is tunnelled through a SAProuter/NAT: the gateway sees the router's IP as the peer, so the auto-detected LOCAL IP won't match a router-pinned reginfo — F_SAP_INIT silently fails and Step 3 hangs.  Set this to the gateway-visible IP (usually the SAProuter's own IP).  Blank = auto-detect (correct for a direct connection).">&#9881; Set GW Source IP (SAProuter/NAT)&hellip;</div>
+      <div class="ctx-item" data-action="set_snc_name">&#9881; Add SNC Name</div>
+      <div class="ctx-item" data-action="use_pse_as_snc" title="Use this box's looted SAPSYS.pse as our SNC client identity (#137). Only shown when a PSE from this node is in the wallet.">&#9881; Use this PSE as SNC identity</div>
+      <div class="ctx-item" data-action="set_telnet_override">&#9881; Set Telnet Endpoint (SSH tunnel)</div>
+      <div class="ctx-item" data-action="set_wsrfc_override" title="Set a per-node WebSocket-RFC endpoint override.  Bare path (e.g. /other/rfc) replaces the default /sap/bc/rfc.  A full URL (wss://proxy:443/alt) overrides host, port AND path — useful for reverse-proxy or BTP routing.  Empty or '-' clears.">&#9881; Set WSRFC URL Override</div>
       <!-- PR 5f review finding #3 fix — canonical label is "Trust wsRFC
            cert for this host" everywhere (ctx-menu, error message, docs).
            The explanatory "(insecure toggle)" hint lives in the tooltip,
            not the item text, so ⌘F for the error-message quote lands here. -->
-      <div class="ctx-item" data-action="trust_wsrfc_cert" title="Toggle TLS cert verification for wsRFC dials on this host (insecure toggle).  ⚠ INSECURE when off — a MITM with a bogus cert harvests credentials.  Default is fail-closed per project memory btp_tls_certifi_238; only toggle for lab self-signed certs.  PR 5f.">&#128273; Trust wsRFC cert for this host</div>
+      <div class="ctx-item" data-action="trust_wsrfc_cert" title="Toggle TLS cert verification for wsRFC dials on this host (insecure toggle).  ⚠ INSECURE when off — a MITM with a bogus cert harvests credentials.  Default is fail-closed per project memory btp_tls_certifi_238; only toggle for lab self-signed certs.  PR 5f.">&#9881; Trust wsRFC cert for this host</div>
       <!-- PR 5g — wsRFC is OPT-IN; this toggle flips wsrfc_opt_in.
            Classic CPIC is the default transport for authed RFC calls;
            operators flip this on per-node to route via wsRFC when the
@@ -10304,8 +10308,25 @@ async function ctxAction(action) {
         `node/${sid}/exploit_cve_2026_58240_unregister`); break;
     case 'exploit_cve_58240_capture_start':
       await api('POST', `node/${sid}/cve_2026_58240_capture_start`); break;
-    case 'exploit_cve_58240_capture_status':
-      await api('GET', `node/${sid}/cve_2026_58240_capture_status`); break;
+    case 'exploit_cve_58240_capture_status': {
+      // Surface the status snapshot — the backend also prints it to the
+      // terminal, but the GUI toast gives immediate feedback regardless of
+      // where the server console is.  (Previously this GET fired and the
+      // response was discarded, so the action looked like a no-op.)
+      const cs = await api('GET', `node/${sid}/cve_2026_58240_capture_status`);
+      if (cs && cs.listening) {
+        showToast('&#128270; <b>ASCS_GW capture</b> — listening on '
+          + escHtml(cs.bind) + ' &mdash; '
+          + cs.captured_tickets + ' ticket(s), '
+          + cs.raw_captures + ' frame(s), '
+          + cs.captured_credentials + ' logon(s), '
+          + cs.captured_hashes + ' hash(es)');
+      } else {
+        showToast('&#9888; <b>ASCS_GW capture</b> — no listener running; '
+          + 'arm it with &quot;Arm ASCS_GW Capture Listener&quot; first');
+      }
+      break;
+    }
     case 'exploit_cve_58240_capture_stop':
       await api('POST', `node/${sid}/cve_2026_58240_capture_stop`); break;
     case 'check_cve_6287':
