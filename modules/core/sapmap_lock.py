@@ -494,11 +494,18 @@ ACTIVE_GET_ROUTES = frozenset({
 # the view-only blast-radius read, computed from the graph — no live
 # contact — so it stays passive; only its /export sibling re-runs RFC.)
 PASSIVE_GET_ROUTES = frozenset({
+    # CVE-2026-58240 capture-listener status — reads a LOCAL listener
+    # snapshot (counters + bind addr), never contacts the target.
+    "/api/node/<sid>/cve_2026_58240_capture_status",
     "/api/node/<sid>/evasion_baseline_param",
     "/api/node/<sid>/get_attacker_ip",
     "/api/node/<sid>/get_gw_source_ip",
     "/api/node/<sid>/impact",
     "/api/node/<sid>/ransapware/manifests",
+    # Best-guess attacker IP for the CVE-2026-58240 register prompt —
+    # reads a stored override + a LOCAL route lookup (UDP connect sends
+    # nothing to the target), so it stays usable on a locked host.
+    "/api/node/<sid>/suggested_attacker_ip",
     "/api/node/<sid>/tms_propagate_progress",
     "/api/node/<sid>/transport_progress",
 })
