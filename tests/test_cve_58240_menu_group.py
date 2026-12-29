@@ -1,21 +1,30 @@
 """CVE-2026-58240 (#393/#394 follow-up) — the five rogue-ASCS-gateway
-context-menu actions are grouped into one dedicated submenu instead of
-sitting loose in the crowded Exploitation flyout.
+context-menu actions live together as one labeled SECTION *inside* the
+Exploitation flyout, not as a top-level sibling of Scanning /
+Exploitation.
+
+History: PR #395 first pulled the five loose items out of the crowded
+Exploitation flyout into their own dedicated TOP-LEVEL ``.ctx-group``.
+Operator feedback was that a lone CVE row sitting beside "Scanning" /
+"Exploitation" / "Cloud Connector" broke the menu hierarchy.  The menu
+engine can't host a true nested flyout (a long flyout gets wrapped in an
+``overflow:auto`` scroller that would clip a flyout-in-a-flyout — see the
+"ctx-sub never contains nested .ctx-group structures" collapse pass), so
+the five items are now grouped as a ``.ctx-subhdr`` labeled section with
+``.ctx-sep`` separators *within* the Exploitation ``.ctx-sub``.
 
 Pins:
-- a dedicated top-level ctx-group headed "CVE-2026-58240 — Rogue ASCS
-  Gateway" exists;
-- all five actions live inside THAT group's .ctx-sub, in workflow order
-  (register -> capture arm/status/stop -> unregister), and nothing else;
-- each action appears exactly once in the page (no copy left behind in
-  Exploitation);
-- the move did not disturb the rules / hidden gating dicts (every action
-  still has its gate) nor the ctxAction dispatch cases.
-
-The menu engine (showCtxMenu collapse pass at
-"ctx-sub never contains nested .ctx-group structures") does not support a
-flyout-inside-a-flyout, so the group is a top-level sibling of Scanning /
-Exploitation — not nested under Exploitation.
+- the section header is a ``.ctx-subhdr`` (non-interactive label), CVE-first;
+- the header + both separators carry the ``.ctx-58240-sec`` class so
+  showCtxMenu can hide the chrome when all five actions are gated out;
+- all five actions live INSIDE the Exploitation flyout, in workflow order
+  (register -> capture arm/status/stop -> unregister);
+- there is NO top-level ``.ctx-group`` headed by the CVE — the section is
+  nested under Exploitation, not a sibling;
+- each action appears exactly once in the page (no copy left behind);
+- the move did not disturb the rules / hidden gating dicts nor the
+  ctxAction dispatch cases;
+- showCtxMenu carries the ``.ctx-58240-sec`` orphan-hide pass.
 """
 from __future__ import annotations
 
@@ -34,7 +43,7 @@ ACTIONS_IN_ORDER = [
     "exploit_cve_58240_unregister",
 ]
 
-GROUP_HEADER = "CVE-2026-58240 — Rogue ASCS Gateway"
+SECTION_HEADER = "CVE-2026-58240 — Rogue ASCS Gateway"
 
 
 @pytest.fixture(scope="module")
@@ -42,48 +51,88 @@ def html():
     return sapmap_html.get_html()
 
 
-def _group_block(html):
-    """Slice the dedicated group's markup: from its header to the next
-    ctx-group (the Cloud Connector comment immediately follows it)."""
-    start = html.index(GROUP_HEADER)
+def _exploitation_block(html):
+    """Slice the Exploitation flyout: from its header to the next
+    ctx-group (the Cloud Connector submenu comment that follows it)."""
+    start = html.index("&#9876; Exploitation")
     end = html.index("Cloud Connector submenu", start)
     return html[start:end]
 
 
-def test_group_header_present(html):
-    assert GROUP_HEADER in html
-
-
-def test_all_five_actions_in_the_group_block(html):
-    block = _group_block(html)
-    for action in ACTIONS_IN_ORDER:
-        assert f'data-action="{action}"' in block, (
-            f"{action} is not inside the new CVE-2026-58240 group")
-
-
-def test_group_contains_exactly_these_actions(html):
-    """The group's flyout holds those five data-action items and no
-    others — so no unrelated exploitation action leaked in."""
-    block = _group_block(html)
-    found = re.findall(r'data-action="([^"]+)"', block)
-    assert found == ACTIONS_IN_ORDER, (
-        f"group actions/order drifted: {found}")
-
-
-def test_actions_appear_exactly_once_in_page(html):
-    """No stale copy left behind in the Exploitation submenu."""
-    for action in ACTIONS_IN_ORDER:
-        n = html.count(f'data-action="{action}"')
-        assert n == 1, f'{action} appears {n}x (expected exactly 1)'
+def test_section_header_is_a_subhdr(html):
+    """The grouping label is a non-interactive .ctx-subhdr section header,
+    NOT a .ctx-group flyout header."""
+    assert re.search(
+        r'<div class="ctx-subhdr ctx-58240-sec">\s*(?:&#\d+;\s*)+'
+        r'CVE-2026-58240\s*—\s*Rogue ASCS Gateway</div>',
+        html,
+    ), "CVE-2026-58240 section header not found in canonical .ctx-subhdr shape"
 
 
 def test_header_leads_with_cve(html):
-    """House style: the group header leads with the CVE token (after the
-    icon glyph), em-dash separated — same convention the label-format
-    test pins for the items."""
-    m = re.search(r'<div class="ctx-item">\s*(?:&#\d+;\s*)+(CVE-2026-58240\s*—[^<]*)</div>',
-                  html)
-    assert m, "group header not found in canonical CVE-first shape"
+    """House style: the section header leads with the CVE token (after the
+    icon glyph), em-dash separated."""
+    m = re.search(
+        r'<div class="ctx-subhdr ctx-58240-sec">\s*(?:&#\d+;\s*)+'
+        r'(CVE-2026-58240\s*—[^<]*)</div>',
+        html,
+    )
+    assert m, "section header not in CVE-first shape"
+
+
+def test_section_is_inside_exploitation_flyout(html):
+    """All five actions AND the header live inside the Exploitation
+    .ctx-sub — i.e. nested under Exploitation, not a top-level sibling."""
+    block = _exploitation_block(html)
+    assert SECTION_HEADER in block, "section header is not inside Exploitation"
+    for action in ACTIONS_IN_ORDER:
+        assert f'data-action="{action}"' in block, (
+            f"{action} is not inside the Exploitation flyout")
+
+
+def test_no_top_level_cve_group(html):
+    """The old PR#395 top-level dedicated flyout is gone: the CVE must not
+    appear as a .ctx-group flyout header anywhere."""
+    assert '<div class="ctx-item">&#128272; CVE-2026-58240' not in html, (
+        "a top-level .ctx-group header for CVE-2026-58240 still exists — "
+        "it should be a nested .ctx-subhdr section instead")
+
+
+def test_five_actions_in_workflow_order(html):
+    """Register -> capture arm/status/stop -> unregister, contiguous and in
+    order within the Exploitation flyout."""
+    block = _exploitation_block(html)
+    found = [a for a in re.findall(r'data-action="([^"]+)"', block)
+             if a.startswith("exploit_cve_58240")]
+    assert found == ACTIONS_IN_ORDER, f"58240 action order drifted: {found}"
+
+
+def test_section_chrome_is_hideable(html):
+    """The header and BOTH separators carry .ctx-58240-sec so the
+    orphan-hide pass can collapse the whole section when gated out."""
+    block = _exploitation_block(html)
+    # One labeled header + a leading and a trailing separator = 3 tagged
+    # DOM nodes (match the class attribute, not prose in comments).
+    assert block.count('class="ctx-subhdr ctx-58240-sec"') == 1, (
+        "expected exactly one .ctx-58240-sec section header")
+    assert block.count('<div class="ctx-sep ctx-58240-sec"></div>') == 2, (
+        "expected a leading and a trailing .ctx-58240-sec separator")
+
+
+def test_orphan_hide_pass_present(html):
+    """showCtxMenu must toggle the .ctx-58240-sec chrome so the label
+    never orphans when all five actions are hidden/disabled."""
+    assert "ctx-58240-sec" in html
+    assert re.search(
+        r"querySelectorAll\(\s*['\"]\.ctx-58240-sec['\"]\s*\)", html), (
+        "the .ctx-58240-sec orphan-hide pass is missing from showCtxMenu")
+
+
+def test_actions_appear_exactly_once_in_page(html):
+    """No stale copy left behind from the old top-level group."""
+    for action in ACTIONS_IN_ORDER:
+        n = html.count(f'data-action="{action}"')
+        assert n == 1, f'{action} appears {n}x (expected exactly 1)'
 
 
 def test_gating_and_dispatch_intact(html):
