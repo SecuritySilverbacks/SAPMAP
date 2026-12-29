@@ -352,6 +352,15 @@ body {
 .ctx-item.disabled { color: #484f58; cursor: default; }
 .ctx-item.disabled:hover { background: transparent; }
 .ctx-sep { border-top: 1px solid #30363d; margin: 4px 0; }
+/* Non-interactive section label inside a flyout — groups a cluster of
+   related items (e.g. the CVE-2026-58240 rogue-ASCS-gateway workflow)
+   under a heading without a nested flyout, which the menu engine's
+   scroll-wrapper can't host.  Not clickable / not hoverable. */
+.ctx-subhdr {
+  padding: 6px 16px 3px; font-size: 10px; font-weight: 700;
+  letter-spacing: .4px; text-transform: uppercase;
+  color: #8b949e; pointer-events: none; white-space: nowrap;
+}
 
 /* Flyout submenu groups */
 .ctx-group { position: relative; }
@@ -1494,6 +1503,26 @@ body {
       <div class="ctx-item" data-action="create_user_java">&#128100; Create User (Java UME)</div>
       <div class="ctx-item" data-action="exploit_cve_31324_drop">&#128272; CVE-2025-31324 — Drop JSP Webshell</div>
       <div class="ctx-item" data-action="exploit_cve_42884_drop" title="Drop a JSP webshell via one CVE-2025-42884 blind fire.  Writes the tiny (838 B) JSP to the derived irj/root with a single PowerShell -EncodedCommand WriteAllBytes, then verifies it over HTTP.  Afterwards the OS Command Terminal, File Browser and Create-User (Java UME) all work with CAPTURED output through that webshell.  Windows targets only (the single-shot write is Windows-specific).  Remember to remove the file when done.">&#128272; CVE-2025-42884 — Drop JSP Webshell</div>
+      <!-- CVE-2026-58240 rogue ASCS gateway — the full workflow for this
+           one CVE (register -> capture arm/status/stop -> unregister),
+           grouped as a labeled SECTION inside Exploitation rather than a
+           nested flyout: the menu engine wraps a long flyout in an
+           overflow:auto scroller, which would clip a flyout-in-a-flyout,
+           and a lone top-level CVE group broke the menu hierarchy
+           (operator feedback, #393/#394 follow-up).  Each item keeps its
+           own `hidden` gate (register + capture need a prior check that
+           recognised the opcode family; unregister needs an actual
+           registration); showCtxMenu hides the .ctx-58240-sec header +
+           separators when all five are gated out, so the section only
+           appears once a 58240 check has flagged the target. -->
+      <div class="ctx-sep ctx-58240-sec"></div>
+      <div class="ctx-subhdr ctx-58240-sec">&#128272; CVE-2026-58240 — Rogue ASCS Gateway</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_register">&#9889; CVE-2026-58240 — Register Rogue ASCS Gateway</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_start" title="Arm the ASCS_GW capture listener on the advertised rogue port WITHOUT re-firing the write. Read-only w.r.t. the target — it only receives: captured MYSAPSSO2 tickets land in the Tickets panel, captured password logons / hashes in the node credential list. Interception depends on topology (a single-PAS system may have no subscriber to steer traffic through the rogue gateway).">&#127911; Arm ASCS_GW Capture Listener</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_status" title="Show whether the capture listener is running, where it is bound, and how many forwarded frames / MYSAPSSO2 tickets / password logons / hashes it has caught (counts + non-secret metadata only).">&#128269; ASCS_GW Capture Status</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_capture_stop" title="Stop the ASCS_GW capture listener and report final counts.">&#9209; Stop ASCS_GW Capture Listener</div>
+      <div class="ctx-item" data-action="exploit_cve_58240_unregister">&#128245; Unregister Rogue ASCS Gateway (cleanup)</div>
+      <div class="ctx-sep ctx-58240-sec"></div>
       <div class="ctx-item" data-action="wd_admin_probe_defaults">&#128270; Probe WD admin default credentials</div>
       <div class="ctx-item" data-action="icmad_acl_bypass">&#9889; CVE-2022-22536 — ICMAD ACL Bypass Sweep</div>
       <div class="ctx-item" data-action="icmad_heapdump_pull">&#128190; ICMAD &#8594; Pull Heap Dump (HPROF)</div>
@@ -1528,26 +1557,6 @@ body {
       <div class="ctx-item" data-action="pivot_colocated">&#128640; Pivot to Co-located (Gateway, then OS Secure-Store harvest)</div>
       <div class="ctx-item" data-action="harvest_btp_creds">&#9729; Harvest BTP Credentials (lateral to cloud)</div>
       <div class="ctx-item" data-action="verify_pp_impersonation">&#127919; Verify PP Impersonation (Live Probe)</div>
-    </div>
-  </div>
-  <!-- CVE-2026-58240 Rogue ASCS Gateway submenu — the full workflow for
-       this one CVE in a single flyout: register the rogue gateway, run
-       the capture-listener lifecycle (arm / status / stop), then clean
-       up (unregister).  Pulled out of the crowded Exploitation submenu
-       (issues #393/#394 follow-up).  Each item keeps its own `hidden`
-       gate (register + capture need a prior "Check MS ASCS_GW rogue
-       reg." that recognised the opcode family; unregister needs an
-       actual registration), and showCtxMenu collapses the whole group
-       when none of its items are actionable — so this flyout only
-       appears once a 58240 check has flagged the target. -->
-  <div class="ctx-group write-op">
-    <div class="ctx-item">&#128272; CVE-2026-58240 — Rogue ASCS Gateway</div>
-    <div class="ctx-sub">
-      <div class="ctx-item" data-action="exploit_cve_58240_register">&#9889; CVE-2026-58240 — Register Rogue ASCS Gateway</div>
-      <div class="ctx-item" data-action="exploit_cve_58240_capture_start" title="Arm the ASCS_GW capture listener on the advertised rogue port WITHOUT re-firing the write. Read-only w.r.t. the target — it only receives: captured MYSAPSSO2 tickets land in the Tickets panel, captured password logons / hashes in the node credential list. Interception depends on topology (a single-PAS system may have no subscriber to steer traffic through the rogue gateway).">&#127911; Arm ASCS_GW Capture Listener</div>
-      <div class="ctx-item" data-action="exploit_cve_58240_capture_status" title="Show whether the capture listener is running, where it is bound, and how many forwarded frames / MYSAPSSO2 tickets / password logons / hashes it has caught (counts + non-secret metadata only).">&#128269; ASCS_GW Capture Status</div>
-      <div class="ctx-item" data-action="exploit_cve_58240_capture_stop" title="Stop the ASCS_GW capture listener and report final counts.">&#9209; Stop ASCS_GW Capture Listener</div>
-      <div class="ctx-item" data-action="exploit_cve_58240_unregister">&#128245; Unregister Rogue ASCS Gateway (cleanup)</div>
     </div>
   </div>
   <!-- Cloud Connector submenu (visible only when SCC is on same host) -->
@@ -8699,6 +8708,32 @@ function showCtxMenu(e, sid) {
     });
     group.style.display = actionable === 0 ? 'none' : '';
   });
+
+  // CVE-2026-58240 rogue-ASCS-gateway section (inside the Exploitation
+  // flyout) is a labeled cluster, not a nested .ctx-group, so the
+  // collapse pass above can't hide its header + separators — they carry
+  // no data-action.  Toggle the .ctx-58240-sec chrome here off the five
+  // workflow actions: hide the heading and its separators when none of
+  // them is visible-and-enabled, so the label never orphans on a node
+  // where no 58240 check has flagged a rogue registration.
+  (() => {
+    const SEC_ACTIONS = [
+      'exploit_cve_58240_register',
+      'exploit_cve_58240_capture_start',
+      'exploit_cve_58240_capture_status',
+      'exploit_cve_58240_capture_stop',
+      'exploit_cve_58240_unregister',
+    ];
+    let live = 0;
+    SEC_ACTIONS.forEach(a => {
+      const it = menu.querySelector(`.ctx-item[data-action="${a}"]`);
+      if (it && it.style.display !== 'none'
+             && !it.classList.contains('disabled')) live++;
+    });
+    menu.querySelectorAll('.ctx-58240-sec').forEach(el => {
+      el.style.display = live === 0 ? 'none' : '';
+    });
+  })();
 
   // Show existing credentials / created users in the menu
   let oldInfo = menu.querySelector('.ctx-cred-info');
