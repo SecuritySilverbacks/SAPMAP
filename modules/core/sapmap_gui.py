@@ -12171,7 +12171,10 @@ def create_app(api: SAPMAPApi) -> Bottle:
         node = api.state.get_node(sid)
         if not node:
             return json.dumps({"error": f"Node {sid} not found"})
-        bind_port = int(data.get("bind_port") or 3299)
+        # Default to 3200 — the DIAG dispatcher port a GUI actually dials for
+        # an instance-00 rogue AS (the MS returns sapdp00 / advertises :3200);
+        # binding 3299 made the GUI hit :3200 and get ECONNREFUSED.
+        bind_port = int(data.get("bind_port") or 3200)
         relay = data.get("relay", True) is not False
         up = None
         if relay:
