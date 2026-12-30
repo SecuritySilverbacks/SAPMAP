@@ -12923,6 +12923,41 @@ function renderPhaseProgress(phases) {
   return parts.join('');
 }
 
+// ── Captured/stored credential password reveal + copy ───────────────
+// The password is already in the polled state (mapState.nodes[sid].credentials
+// [idx].password), masked only in the display.  Reveal reads it from there on
+// demand and writes it with textContent (never innerHTML) so a password that
+// contains HTML metacharacters can't inject markup.
+function _credPw(sid, idx) {
+  const n = (mapState.nodes || {})[sid];
+  const c = n && (n.credentials || [])[idx];
+  return (c && c.password) || '';
+}
+function toggleCredPw(btn, sid, idx) {
+  const row = btn && btn.closest ? btn.closest('.detail-row') : null;
+  const el = row && row.querySelector('.cred-pw');
+  if (!el) return;
+  const masked = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+  if (el.getAttribute('data-revealed') === '1') {
+    el.textContent = masked;
+    el.removeAttribute('data-revealed');
+  } else {
+    el.textContent = _credPw(sid, idx);   // textContent → no HTML injection
+    el.setAttribute('data-revealed', '1');
+  }
+}
+function copyCredPw(sid, idx) {
+  const pw = _credPw(sid, idx);
+  if (!pw) { showToast('&#9888; No password to copy'); return; }
+  const ok = () => showToast('&#128203; Password copied to clipboard');
+  const no = () => showToast('&#9888; Copy blocked — reveal it and copy manually');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(pw).then(ok, no);
+    } else { no(); }
+  } catch (e) { no(); }
+}
+
 function showDetails(sid, opts) {
   const n = (mapState.nodes || {})[sid];
   if (!n) return;
@@ -13740,6 +13775,22 @@ function showDetails(sid, opts) {
     <div class="detail-section">
       <h4>Created Users (${(n.created_users||[]).length})</h4>
       ${(n.created_users || []).map(u => `<div class="detail-row"><span class="detail-key">${escHtml(u.username)}</span><span class="detail-val">Client ${escHtml(u.client)} via ${escHtml(u.method)}</span></div>`).join('') || '<div style="color:#484f58">None</div>'}
+    </div>
+    <div class="detail-section">
+      <h4 title="Every credential on this node — provided, harvested, or captured off the wire (kind=ms_logon_capture / ascs_gw_capture). Passwords are masked by default; click the eye to reveal, the clipboard to copy.">&#128273; Credentials (${(n.credentials||[]).length})</h4>
+      ${(n.credentials || []).map((c, i) => {
+        const mark = c.verified
+          ? '<span style="color:#3fb950">&#9989; verified</span>'
+          : '<span style="color:#8b949e">&#10060; unverified</span>';
+        const kindLabel = c.kind === 'ms_logon_capture' ? 'captured (DIAG logon)'
+          : (c.kind ? escHtml(c.kind) : 'provided');
+        const pwCtl = c.password
+          ? '<span class="cred-pw" style="font-family:monospace">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</span>'
+            + ` <span class="detail-action-btn" title="Reveal / hide password" onclick="toggleCredPw(this,'${escJsq(sid)}',${i})">&#128065;</span>`
+            + `<span class="detail-action-btn" title="Copy password to clipboard" onclick="copyCredPw('${escJsq(sid)}',${i})">&#128203;</span>`
+          : '<span style="color:#484f58">(no password)</span>';
+        return `<div class="detail-row"><span class="detail-key">${escHtml(c.username||'?')} / client ${escHtml(c.client||'')}</span><span class="detail-val">${mark} &middot; <span style="color:#8b949e">${kindLabel}</span> &middot; ${pwCtl}</span></div>`;
+      }).join('') || '<div style="color:#484f58">None</div>'}
     </div>
     ${(() => {
       // ── Forged MYSAPSSO2 Tickets ────────────────────────────
