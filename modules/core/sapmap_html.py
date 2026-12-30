@@ -1496,7 +1496,8 @@ body {
       <div class="ctx-item" data-action="lpe">&#128274; ABAP Local Privilege Escalation</div>
       <div class="ctx-item" data-action="exploit_linux_lpe">&#9889; Escalate to Root (pick: Copy Fail / pedit-COW / Dirty Frag)</div>
       <div class="ctx-item" data-action="exploit_windows_lpe">&#9889; Escalate to SYSTEM (auto: EfsPotato / GodPotato / MiniPlasma)</div>
-      <div class="ctx-item" data-action="betrusted">&#128272; Betrusted — Inject Trusted IP (10KBLAZE)</div>
+      <div class="ctx-item" data-action="betrusted" title="CVE-2020-6207 / 10KBLAZE: register a rogue app server with the Message Server and inject your IP into the Gateway trust list.  The registration is HELD OPEN after trust is confirmed (the MS reaps it ~10s after the connection drops), so the fake app server stays listed in SMMS and the GW trust stays live until you run 'Stop Betrusted Registration'.  Authorized targets only.">&#128272; Betrusted — Inject Trusted IP (10KBLAZE)</div>
+      <div class="ctx-item" data-action="betrusted_stop" title="Deregister a held betrusted rogue app server: drops the MS connection so the Message Server reaps our fake app server (removes it from SMMS and the GW trust list).  Restorative — stays available in --read-only.">&#128721; Stop Betrusted Registration (deregister rogue AS)</div>
       <div class="ctx-item" data-action="create_user_betrusted">&#128272; Create User (10KBLAZE Full Chain)</div>
       <div class="write-op ctx-item" data-action="set_attacker_ip" title="Override the attacker IP that 10KBLAZE / betrusted injects into the Gateway trust list.  Only needed when SAPMAP runs behind a SNAT'ing router (VPN / Docker-bridge / off-subnet host) — the auto-detect returns your LOCAL IP, but the GW sees the SNAT'd apparent source IP and the trust check fails even on a vulnerable kernel.  Set this to the IP the TARGET sees you as.">&#128269; Set 10KBLAZE Attacker IP (NAT override)&hellip;</div>
       <div class="ctx-item" data-action="create_user_java">&#128100; Create User (Java UME)</div>
@@ -7859,6 +7860,10 @@ function showCtxMenu(e, sid) {
     // (msSecureComms), the attack path is closed regardless of the
     // rest — hide the menu item.
     'betrusted':             hasMsPort && !msSecureComms,
+    // Stop Betrusted Registration (issue #20) — restorative teardown of a
+    // held rogue AS.  Enabled wherever an MS port exists (harmless no-op
+    // when nothing is currently held); hidden on TLS-only MS like betrusted.
+    'betrusted_stop':        hasMsPort,
     // Same gate for the composite user-creation flow when it relies
     // on the MS betrusted primitive.  GW-based user creation is a
     // separate flag and doesn't care about MS TLS.
@@ -8190,6 +8195,7 @@ function showCtxMenu(e, sid) {
     'betrusted':             (msSecureComms
         ? 'MS port requires TLS/SystemPKI (system/secure_communication = ON) — betrusted attack CLOSED at the wire layer.  SAPMAP has no SystemPKI client certificate signed by this landscape\'s CA to present during the TLS handshake.'
         : 'Run Check MS Betrusted first to find the MS port'),
+    'betrusted_stop':        'No MS port on this node — there is no held betrusted registration to deregister.',
     'create_user_betrusted': (msSecureComms && !hasGwVuln
         ? 'MS port requires TLS/SystemPKI and no vulnerable RFC Gateway is available.  Neither betrusted nor GW SAPXPG can be used to create a user on this target.'
         : 'Requires a vulnerable MS (betrusted) or gateway'),
@@ -8448,6 +8454,9 @@ function showCtxMenu(e, sid) {
     // even greyed out.  Matches the behaviour we already do for other
     // wire-layer-blocked primitives.
     'betrusted':             msSecureComms,
+    // Mirror betrusted's wire-layer gate — a TLS-only MS can't be
+    // betrusted, so there's never a held registration to stop (issue #20).
+    'betrusted_stop':        msSecureComms,
     // "Set 10KBLAZE Attacker IP (NAT override)" only configures a
     // field consumed by the betrusted / 10KBLAZE chain.  On a node
     // where Check MS Betrusted has not confirmed ms_vulnerable, the
@@ -8646,7 +8655,7 @@ function showCtxMenu(e, sid) {
       'router_scan', 'tms_discover',
       // gateway / message-server / ABAP / Java user-creation + exploits
       'set_gw_source_ip', 'create_user_gw', 'create_user_java',
-      'create_user_dpmon_sapstar', 'betrusted',
+      'create_user_dpmon_sapstar', 'betrusted', 'betrusted_stop',
       // transport system (ABAP-only construct)
       'import_transport', 'tms_propagate',
       // SSO / trust forgery (pivots through SAPSYS.pse — ABAP only)
@@ -10713,6 +10722,17 @@ async function ctxAction(action) {
       const ip = prompt(`Betrusted — Inject Trusted IP (10KBLAZE)\nMS port: ${msPort}\n\nEnter the attacker IP to inject into the gateway's trusted host list:`, localIp);
       if (ip && ip.trim()) {
         await api('POST', `node/${sid}/betrusted`, { attacker_ip: ip.trim(), nilist_wait: 30 });
+      }
+      break;
+    }
+    case 'betrusted_stop': {
+      const r = await api('POST', `node/${sid}/betrusted_stop`);
+      if (r && r.stopped) {
+        showToast('&#128721; <b>Betrusted stopped</b> — deregistering ' + r.stopped
+          + ' held rogue app server(s) from the Message Server on ' + escHtml(sid));
+      } else {
+        showToast('&#8505;&#65039; <b>Betrusted</b> — no held registration found for '
+          + escHtml(sid) + ' (nothing to stop)');
       }
       break;
     }

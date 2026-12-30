@@ -225,6 +225,12 @@ def _map_step(step: dict) -> tuple:
             "client": str(step.get("client", "001")),
         }, True)
 
+    if action == "betrusted_stop":
+        # Restorative teardown (issue #20): deregister a held rogue AS so
+        # the Message Server reaps it.  Not destructive — removes
+        # attacker-created MS state, never touches the target otherwise.
+        return ("POST", f"/api/node/{target}/betrusted_stop", {}, True)
+
     if action == "create_user":
         return ("POST", f"/api/node/{target}/create_user", {
             "method": step.get("method", "gw_exploit"),
@@ -1812,6 +1818,7 @@ _ACTION_LABELS = {
     "check_all_betrusted":    "Sweeping MS Betrusted",
     "betrusted":              "10KBlaze betrusted",
     "betrusted_chain":        "10KBlaze full chain",
+    "betrusted_stop":         "Deregistering 10KBlaze rogue AS",
     "create_user":            "Creating ABAP user",
     "create_user_java":       "Creating Java user",
     "create_user_via_rfc":    "Creating user via RFC",

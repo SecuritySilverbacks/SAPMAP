@@ -1840,6 +1840,30 @@ def cleanup(sid: str = "", confirm: bool = False) -> str:
     return json.dumps(resp)
 
 
+@mcp.tool()
+def betrusted_stop(sid: str) -> str:
+    """Stop a held 10KBLAZE betrusted registration (issue #20).
+
+    The per-node ``exploit(action="betrusted")`` path now HOLDS the rogue
+    app-server registration open after confirming Gateway trust — the
+    Message Server reaps a registered app server ~10 s after its TCP
+    connection drops, so holding keeps our fake AS listed in SMMS and the
+    GW trust live for follow-up exploits.  This tool ends that hold: it
+    signals the hold thread to drop the MS connection, so the MS
+    deregisters our rogue AS (removing it from SMMS and the GW trust list).
+
+    Restorative — it only removes attacker-created MS state, never touches
+    the target otherwise — so (like ``cleanup``) it is allowed in
+    ``--read-only`` and needs no ``confirm``.  Returns ``stopped=0`` when
+    nothing is currently held for this node.
+
+    Args:
+        sid: System SID whose held betrusted registration to deregister.
+    """
+    resp = _api("POST", f"/api/node/{sid}/betrusted_stop", {})
+    return json.dumps(resp)
+
+
 # ===== TOOLS: Generic passthrough =====
 
 @mcp.tool()
