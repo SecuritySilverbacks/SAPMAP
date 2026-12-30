@@ -1520,6 +1520,10 @@ body {
       <div class="ctx-item" data-action="exploit_cve_58240_capture_start" title="Arm the ASCS_GW capture listener on the advertised rogue port WITHOUT re-firing the write. Read-only w.r.t. the target — it only receives: captured MYSAPSSO2 tickets land in the Tickets panel, captured password logons / hashes in the node credential list. Interception depends on topology (a single-PAS system may have no subscriber to steer traffic through the rogue gateway).">&#127911; Arm ASCS_GW Capture Listener</div>
       <div class="ctx-item" data-action="exploit_cve_58240_capture_status" title="Show whether the capture listener is running, where it is bound, and how many forwarded frames / MYSAPSSO2 tickets / password logons / hashes it has caught (counts + non-secret metadata only).">&#128269; ASCS_GW Capture Status</div>
       <div class="ctx-item" data-action="exploit_cve_58240_capture_stop" title="Stop the ASCS_GW capture listener and report final counts.">&#9209; Stop ASCS_GW Capture Listener</div>
+      <div class="ctx-item" data-action="ms_logon_capture_start" title="Arm the DIAG logon-capture listener (evil-twin app server). READ-ONLY w.r.t. the target — only receives. In relay mode (default) a steered SAP GUI is proxied to the real app server, so the victim gets a working session while we harvest the typed client/user/password. Unlike the ASCS_GW vector this catches interactive (typed-password) logons. Pair with 'MS Logon Steer (evil-twin AS)' to make the MS hand our listener to group/server-selection logons.">&#127907; Arm DIAG Logon Capture (evil-twin AS)</div>
+      <div class="ctx-item" data-action="ms_logon_steer" title="DESTRUCTIVE (mutates MS state). Registers a rogue DIAG app server with the Message Server (CVE-2020-6207 / 10KBLAZE family) so group/server-selection logons can be routed to our armed DIAG listener. Requires the DIAG capture listener to be armed first. Authorized targets only.">&#9889; MS Logon Steer (evil-twin AS)</div>
+      <div class="ctx-item" data-action="ms_logon_capture_status" title="Show whether the DIAG logon listener is running, how many logons it has captured, and metadata only (user / client / source) — never the captured password.">&#128269; DIAG Logon Capture Status</div>
+      <div class="ctx-item" data-action="ms_logon_capture_stop" title="Stop the DIAG logon-capture listener and report final counts.">&#9209; Stop DIAG Logon Capture</div>
       <div class="ctx-item" data-action="exploit_cve_58240_unregister">&#128245; Unregister Rogue ASCS Gateway (cleanup)</div>
       <div class="ctx-sep ctx-58240-sec"></div>
       <div class="ctx-item" data-action="wd_admin_probe_defaults">&#128270; Probe WD admin default credentials</div>
@@ -7831,6 +7835,12 @@ function showCtxMenu(e, sid) {
     'exploit_cve_58240_capture_start':  hasCve58240Check,  // arm the capture listener (read-only receiver)
     'exploit_cve_58240_capture_status': hasCve58240Check,  // inspect listener counters
     'exploit_cve_58240_capture_stop':   hasCve58240Check,  // stop the capture listener
+    // DIAG logon capture (evil-twin AS, CVE-2020-6207 family) — same MS
+    // attack surface as the ASCS_GW check; offer on the same nodes.
+    'ms_logon_capture_start':           hasCve58240Check,
+    'ms_logon_capture_status':          hasCve58240Check,
+    'ms_logon_capture_stop':            hasCve58240Check,
+    'ms_logon_steer':                   hasCve58240Check,
     'exploit_cve_58240_unregister': hasCve58240Registered, // only after we've actually registered
     'check_cve_6287':        isJavaStack,             // Java-only RECON check
     'check_cve_22536':       isAbapStack || isJavaStack || !!n.is_web_dispatcher,
@@ -8551,6 +8561,10 @@ function showCtxMenu(e, sid) {
     'exploit_cve_58240_capture_start':  !hasCve58240Check,
     'exploit_cve_58240_capture_status': !hasCve58240Check,
     'exploit_cve_58240_capture_stop':   !hasCve58240Check,
+    'ms_logon_capture_start':           !hasCve58240Check,
+    'ms_logon_capture_status':          !hasCve58240Check,
+    'ms_logon_capture_stop':            !hasCve58240Check,
+    'ms_logon_steer':                   !hasCve58240Check,
     'exploit_cve_58240_unregister':   !hasCve58240Registered,
     'analyse_capabilities':       !isAbapStack,
     'set_telnet_override':        !isJavaStack,
@@ -10329,6 +10343,23 @@ async function ctxAction(action) {
     }
     case 'exploit_cve_58240_capture_stop':
       await api('POST', `node/${sid}/cve_2026_58240_capture_stop`); break;
+    case 'ms_logon_capture_start':
+      await api('POST', `node/${sid}/ms_logon_capture_start`); break;
+    case 'ms_logon_capture_status':
+      await api('GET',  `node/${sid}/ms_logon_capture_status`); break;
+    case 'ms_logon_capture_stop':
+      await api('POST', `node/${sid}/ms_logon_capture_stop`); break;
+    case 'ms_logon_steer': {
+      const nn = (mapState.nodes || {})[sid];
+      if (!confirm(
+        `⚠️ DESTRUCTIVE — this registers a rogue DIAG app server with the\n`
+        + `Message Server on ${sid} (${nn && nn.ip}).  SAP GUI group/server-\n`
+        + `selection logons may be routed to our armed DIAG listener and\n`
+        + `their client/user/password captured as they log in.\n`
+        + `Arm the DIAG Logon Capture first.  Confirm on an authorized target only.`)) break;
+      await api('POST', `node/${sid}/ms_logon_steer`, {confirm: true});
+      break;
+    }
     case 'check_cve_6287':
       await api('POST', `node/${sid}/check_cve_2020_6287`); break;
     case 'check_cve_22536':
