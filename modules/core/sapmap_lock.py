@@ -497,6 +497,10 @@ PASSIVE_GET_ROUTES = frozenset({
     # CVE-2026-58240 capture-listener status — reads a LOCAL listener
     # snapshot (counters + bind addr), never contacts the target.
     "/api/node/<sid>/cve_2026_58240_capture_status",
+    # CVE-2020-6207 DIAG logon-capture listener status — same shape: reads
+    # a LOCAL listener snapshot (counters + bind/upstream + per-logon
+    # metadata), never contacts the target.
+    "/api/node/<sid>/ms_logon_capture_status",
     "/api/node/<sid>/evasion_baseline_param",
     "/api/node/<sid>/get_attacker_ip",
     "/api/node/<sid>/get_gw_source_ip",
