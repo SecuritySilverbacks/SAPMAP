@@ -4529,6 +4529,7 @@ WRITE_ROUTES = frozenset({
     "/api/node/<sid>/impact_assess_java", # deploys JSP webshell + JDBC
     "/api/node/<sid>/import_transport",   # uploads transport cofile/datafile to target
     "/api/node/<sid>/java_secstore",      # Java SecStore extraction (drops JSP)
+    "/api/node/<sid>/ms_logon_steer",     # CVE-2020-6207 MS steer: plants rogue DIAG app server (mutates MS state)
     "/api/node/<sid>/pivot_colocated",    # chains GW SAPXPG against co-located SID
     "/api/node/<sid>/probe_rsau_dyn_profile",  # authed RFC call to RSAU_API_GET_PROFILE
     "/api/node/<sid>/probe_telemetry",    # authed RFC probe of SAL/audit posture
@@ -4631,6 +4632,8 @@ READ_ONLY_SAFE = frozenset({
     "/api/node/<sid>/enum_webservices",     # pre-auth SICF URL enumeration (issue #322)
     "/api/node/<sid>/forget_suppression",   # local-only instance suppression clear
     "/api/node/<sid>/lock",                 # local safety-control toggle
+    "/api/node/<sid>/ms_logon_capture_start",  # DIAG logon capture listener — local/relay, reads target only
+    "/api/node/<sid>/ms_logon_capture_stop",   # stops the local DIAG logon capture listener
     "/api/node/<sid>/probe_rsau_api",       # metadata-only FUNCTION_EXISTS probe
     "/api/node/<sid>/remove_instance",      # local-only instance suppression
     "/api/node/<sid>/rfc_system_info",      # unauth RFCSI + SAPControl banner
@@ -12138,7 +12141,22 @@ def create_app(api: SAPMAPApi) -> Bottle:
         it has harvested.  The captured passwords are NOT echoed here —
         they land in the node credential list via track_captured_credential."""
         response.content_type = "application/json"
-        return json.dumps(_ms_logon_capture_summary(_ms_logon_listener_get(sid)))
+        summ = _ms_logon_capture_summary(_ms_logon_listener_get(sid))
+        # Mirror capture_start / capture_stop: emit a status line to stdout so
+        # the operator sees output in the terminal.  This is the only DIAG
+        # logon capture action that is a pure read, and before this it printed
+        # nothing (and the GUI discarded the JSON), so clicking it looked like
+        # a no-op.
+        if summ.get("listening"):
+            print(f"[*] {sid}: DIAG logon capture status — listening on "
+                  f"{summ['bind']}"
+                  f"{' (relay->%s)' % summ['upstream'] if summ['upstream'] else ''}; "
+                  f"{summ['captured_logons']} logon(s), "
+                  f"{summ['raw_captures']} raw frame(s)")
+        else:
+            print(f"[*] {sid}: DIAG logon capture status — no listener running "
+                  f"(arm it with 'Arm DIAG Logon Capture' first)")
+        return json.dumps(summ)
 
     @app.route("/api/node/<sid>/ms_logon_capture_start", method="POST")
     def node_ms_logon_capture_start(sid):

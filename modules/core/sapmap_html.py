@@ -10345,8 +10345,25 @@ async function ctxAction(action) {
       await api('POST', `node/${sid}/cve_2026_58240_capture_stop`); break;
     case 'ms_logon_capture_start':
       await api('POST', `node/${sid}/ms_logon_capture_start`); break;
-    case 'ms_logon_capture_status':
-      await api('GET',  `node/${sid}/ms_logon_capture_status`); break;
+    case 'ms_logon_capture_status': {
+      // Surface the status snapshot — the backend also prints it to the
+      // terminal, but the GUI toast gives immediate feedback regardless of
+      // where the server console is.  (Previously this GET fired and the
+      // response was discarded, so the action looked like a no-op.)
+      const ls = await api('GET', `node/${sid}/ms_logon_capture_status`);
+      if (ls && ls.listening) {
+        showToast('&#128270; <b>DIAG logon capture</b> — listening on '
+          + escHtml(ls.bind)
+          + (ls.upstream ? ' (relay&rarr;' + escHtml(ls.upstream) + ')' : '')
+          + ' &mdash; '
+          + ls.captured_logons + ' logon(s), '
+          + ls.raw_captures + ' raw frame(s)');
+      } else {
+        showToast('&#9888; <b>DIAG logon capture</b> — no listener running; '
+          + 'arm it with &quot;Arm DIAG Logon Capture&quot; first');
+      }
+      break;
+    }
     case 'ms_logon_capture_stop':
       await api('POST', `node/${sid}/ms_logon_capture_stop`); break;
     case 'ms_logon_steer': {
