@@ -818,6 +818,16 @@ class SAPNode:
     # ctx-menu "Set 10KBLAZE Attacker IP..." entry.
     attacker_ip_override: str = ""
     attacker_ip_force: bool = False
+    # PR #407: per-node hostname override for the 10KBLAZE betrusted
+    # AS registration.  When set, the rogue AS registers as
+    # "<this>_<SID>_<NN>" instead of the default derived from the
+    # operator's socket.gethostname().  Use when the TARGET's
+    # resolver already maps this specific name to your attacker IP
+    # (corporate DNS / AD, /etc/hosts alias, compromised pivot box)
+    # — the NILIST entry's hostname label then round-trips on the
+    # target's forward-DNS and the GW classifies our source as
+    # USER-HOST=internal.  Empty = use socket.gethostname().
+    betrusted_our_hostname: str = ""
     # Gateway-visible source IP for the GW SAPXPG F_SAP_INIT ncpic_lu
     # (issue #79 / #232).  DISTINCT from attacker_ip_override above: that
     # one records the IP the TARGET sees as the TCP peer for the 10KBLAZE
@@ -1681,6 +1691,7 @@ class SAPNode:
             "ms_acl_protected": self.ms_acl_protected,
             "attacker_ip_override": self.attacker_ip_override,
             "attacker_ip_force":    bool(self.attacker_ip_force),
+            "betrusted_our_hostname": self.betrusted_our_hostname,
             "gw_source_ip":         self.gw_source_ip,
             "ms_secure_comms_required": self.ms_secure_comms_required,
             "cve_2025_31324_checked": self.cve_2025_31324_checked,
@@ -1860,6 +1871,7 @@ class SAPNode:
             ms_acl_protected=d.get("ms_acl_protected", False),
             attacker_ip_override=d.get("attacker_ip_override", "") or "",
             attacker_ip_force=bool(d.get("attacker_ip_force", False)),
+            betrusted_our_hostname=d.get("betrusted_our_hostname", "") or "",
             gw_source_ip=d.get("gw_source_ip", "") or "",
             ms_secure_comms_required=d.get("ms_secure_comms_required", False),
             cve_2025_31324_checked=d.get("cve_2025_31324_checked", False),
