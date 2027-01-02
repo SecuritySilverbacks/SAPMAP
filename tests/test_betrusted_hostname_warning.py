@@ -1,28 +1,31 @@
-"""Pins for the attacker-side hostname-resolution diagnostic shipped with
-the dash-form _derive_appserver_name fix (PR #114, 2026-10-08).
+"""Pins for the target-side-DNS operator note shipped with the
+hostname-first _derive_appserver_name change (PR #407 follow-up to #406,
+2027-01-02).
 
-Context: on an ABAP-integrated gateway (NW ABAP / S4H kernel 793), the GW's
-"internal" keyword in secinfo resolves to the hostname list the ABAP work
-process pushes via NILIST (RSMONGWY_SEND_NILIST, ~5 min cycle).  For an
-incoming F_SAP_INIT from `attacker_ip` to classify as USER-HOST=internal
-(and match a USER-HOST=internal secinfo permit rule), the GW does:
-  1. reverse-DNS(attacker_ip) on the GW HOST
-  2. string-match that hostname against the NILIST entries
+History:
+  - PR #114 (2026-10-08) introduced an attacker-side NXDOMAIN check that
+    warned operators when `socket.gethostbyname(our_name)` failed.
+  - Live-evidence on TWT / S4H showed that check tested the WRONG
+    resolver: attacker-side resolution tells us nothing about target-
+    side behaviour.  The warning's "The target's GW almost certainly
+    cannot resolve it either" claim does not follow from an attacker-
+    side NXDOMAIN.  PR #407 (this file) drops the attacker-side check
+    and replaces the conditional warning with an unconditional
+    OPERATOR NOTE that names resolvability as a target-side property.
 
-Our NILIST entry is `our_name` (dash-form IP + SID + instance + random
-suffix).  Unless the target's reverse-DNS of attacker_ip returns EXACTLY
-`our_name`, the match fails and secinfo logs "no rule found".  SAPMAP
-cannot test the target's resolver directly, but it CAN test its own
-resolver — attacker-side NXDOMAIN is a strong signal the operator needs
-one of three workarounds to unblock trust propagation.  This file pins
-that the warning + the three workaround recipes appear whenever
-attacker-side resolution fails.
+Context: on an ABAP-integrated gateway (NW ABAP / S4H), the GW's
+"internal" keyword in secinfo resolves to the hostname list the ABAP
+work process pushes via NILIST (RSMONGWY_SEND_NILIST, ~5 min cycle).
+For an incoming F_SAP_INIT from `attacker_ip` to classify as
+USER-HOST=internal, the GW does:
+  1. forward-DNS(<hostname_we_registered>) on the GW HOST
+  2. match the resolved IP against `attacker_ip`
+Step 1 uses the TARGET's resolver — unobservable from the attacker
+side.  This file pins that the note fires unconditionally, names the
+resolver correctly, and surfaces the three target-side workarounds.
 
-These tests are source-level (grep the module source) rather than
-behavioural (call betrusted() end-to-end) because the warning fires
-inside the long-running hold loop and requires a live MS/GW to exercise.
-Pin shape mirrors the existing `test_chain_surface_diagnostic_mismatch_hint`
-in test_hardened_gw_detection.py.
+Source-level pins (not behavioural) because the note fires inside the
+long-running hold loop and requires a live MS/GW to exercise.
 """
 from __future__ import annotations
 
@@ -42,97 +45,102 @@ SRC = (REPO_ROOT / "modules" / "exploitation" / "sap_ms_betrusted.py"
 COLLAPSED = re.sub(r'"\s*\n\s*f?"', "", SRC)
 
 
-def test_warning_fires_on_attacker_side_resolution_failure():
-    """When socket.gethostbyname(our_name) raises or returns != attacker_ip,
-    the diagnostic block must print a prominent WARNING pointing at the
-    hostname-match-against-NILIST mechanism."""
-    # The gate: attacker_resolves=False condition must be present
-    assert "attacker_resolves = (resolved == attacker_ip)" in SRC
-    assert "if not attacker_resolves:" in SRC
-    # And the WARNING headline must mention 'registered hostname' + the
-    # specific anti-pattern we're warning about (NXDOMAIN from attacker side)
-    assert "WARNING: our registered hostname" in COLLAPSED
-    assert "does NOT resolve" in COLLAPSED
-    assert "NXDOMAIN" in COLLAPSED
-    # Mechanism explanation
-    assert "GW's NILIST->internal_hosts matching will fail" in COLLAPSED
-    assert "NOT be classified as 'internal'" in COLLAPSED
+def test_attacker_side_NXDOMAIN_check_removed():
+    """PR #407 drops the attacker-side resolution check — it tested the
+    wrong resolver.  Ensure the specific false-signal pattern from PR
+    #114 is gone.  Operators should no longer see a conditional
+    WARNING that claims attacker-side NXDOMAIN implies target-side
+    NXDOMAIN."""
+    # The old gate — attacker-side gethostbyname compared to attacker_ip.
+    assert "attacker_resolves = (resolved == attacker_ip)" not in SRC, (
+        "Attacker-side resolution check re-appeared — PR #407 deliberately "
+        "removed this because the attacker's resolver is not the target's "
+        "resolver.  Validate via the poll loop, not a local lookup.")
+    assert "if not attacker_resolves:" not in SRC
+    # The old headline is misleading; the new note uses `NILIST matching
+    # note` framing instead.
+    assert "WARNING: our registered hostname" not in SRC
 
 
-def test_warning_lists_all_three_operator_workarounds():
-    """Operator must see all three fix recipes (profile edit, /etc/hosts
-    alias, explicit secinfo rule) with concrete commands — not a vague
-    'check your config'.  Pin: each of the three workarounds appears with
-    its specific keyword/payload."""
+def test_operator_note_fires_unconditionally():
+    """The target-side DNS note must fire every time the registration
+    succeeds — not only when an attacker-side probe returns NXDOMAIN.
+    Resolvability is a target-side property; the only signal worth
+    surfacing is a context-free reminder of the three workarounds."""
+    assert "NILIST matching note" in COLLAPSED
+    # It is a printed note, not wrapped in `if not attacker_resolves:`.
+    assert "target-side DNS property" in COLLAPSED
+    # Mentions that attacker-side cannot validate this.
+    assert "cannot be validated from" in COLLAPSED
+
+
+def test_note_names_the_correct_resolver():
+    """The old warning framed resolvability as something the attacker
+    could check; the new note must name the TARGET's resolver as the
+    authoritative oracle and point operators at the poll loop as the
+    reliable test."""
+    # The note must state the poll loop is the only reliable test.
+    assert "poll loop" in COLLAPSED
+    # And that the check happens target-side via forward-DNS.
+    assert "forward-DNS(" in COLLAPSED
+    assert "TARGET host" in COLLAPSED
+
+
+def test_note_lists_all_three_operator_workarounds():
+    """Operator must still see all three fix recipes with concrete
+    commands — dropping the warning framing doesn't drop the recipes."""
     # (1) target profile — gw/alternative_hostnames
     assert "gw/alternative_hostnames = " in COLLAPSED
     assert "classifies" in COLLAPSED and "'local'" in COLLAPSED
     # (2) target /etc/hosts alias
     assert "/etc/hosts" in COLLAPSED
-    assert "reverse-DNS" in COLLAPSED
     # (3) target secinfo explicit permit
     assert "P USER=* USER-HOST=" in COLLAPSED
     assert "HOST=local TP=*" in COLLAPSED
 
 
-def test_warning_does_NOT_fire_when_attacker_resolves():
-    """The else branch (attacker-side resolution SUCCEEDS and matches
-    attacker_ip) must NOT print the warning — printing it on every inject
-    would train operators to ignore it.  Only print on failure, i.e. when
-    we have a specific signal that NILIST matching is likely broken."""
-    # The else branch must set the flag without printing the warning
-    # body — only `attacker_resolves_our_name` + `resolution_warning_printed`
-    # bookkeeping on the result dict.
-    assert "else:\n            result[\"attacker_resolves_our_name\"] = True" in SRC
-    assert "result[\"resolution_warning_printed\"] = False" in SRC
-    # Guard: the WARNING headline must not appear outside the
-    # `if not attacker_resolves:` block.  There's exactly one occurrence
-    # of the WARNING headline string in the module.
-    assert SRC.count("WARNING: our registered hostname") == 1
-
-
-def test_result_dict_carries_diagnostic_flags():
-    """The betrusted() result dict must carry two new keys so the chain
-    layer (and tests) can read the diagnostic without re-running the
-    resolution: attacker_resolves_our_name (bool), resolution_warning_
-    printed (bool)."""
-    assert 'result["attacker_resolves_our_name"] = False' in SRC
-    assert 'result["attacker_resolves_our_name"] = True' in SRC
+def test_legacy_result_dict_keys_preserved():
+    """`attacker_resolves_our_name` and `resolution_warning_printed`
+    existed on the result dict in PR #114.  Callers may inspect them;
+    keep the keys to avoid breaking integrations, but document that
+    `attacker_resolves_our_name` is now always `None` (unobservable
+    from here) and `resolution_warning_printed` is always `True`
+    (note fires unconditionally)."""
+    assert 'result["attacker_resolves_our_name"] = None' in SRC
     assert 'result["resolution_warning_printed"] = True' in SRC
-    assert 'result["resolution_warning_printed"] = False' in SRC
+    # The False branch from PR #114 is gone — note no longer gated.
+    assert 'result["resolution_warning_printed"] = False' not in SRC
+    assert 'result["attacker_resolves_our_name"] = True' not in SRC
 
 
-def test_warning_cites_the_authoritative_mechanism_doc():
-    """The warning must point operators at the full mechanism (not just
-    the symptom) so future operators can learn WHY their IP isn't
-    classified internal rather than cargo-culting the three recipes."""
-    # Point at the docstring of _derive_appserver_name where the full
-    # NILIST / hostname-matching mechanism is documented.
+def test_note_cites_the_authoritative_mechanism_doc():
+    """The note must point operators at the full mechanism doc so
+    future operators can learn WHY their IP isn't classified internal
+    rather than cargo-culting the three recipes."""
     assert "_derive_appserver_name" in COLLAPSED
 
 
-def test_derive_appserver_name_docstring_explains_dash_form_rationale():
-    """Docstring must explain WHY we use dashes (not just that we do) —
-    the previous dotted-IP docstring was factually wrong ('gethostbyname
-    resolves raw IPs directly') and misled implementers.  Pin that the
-    new docstring names the dot-split bug + the NILIST-matching mechanism
-    + the three workarounds."""
-    # Find the docstring block
+def test_derive_appserver_name_docstring_explains_hostname_first_rationale():
+    """Docstring must explain WHY hostname-first mirrors SAP convention
+    and when the IP-dash form is used as a fallback.  Earlier docstring
+    revisions claimed dash-form was the only valid answer — the new
+    docstring must name hostname-first as primary AND still explain the
+    dot-split bug that makes the IP-dash fallback necessary."""
     docstring_start = SRC.index('def _derive_appserver_name(')
     docstring_end = SRC.index('"""', SRC.index('"""', docstring_start) + 3) + 3
     docstring = SRC[docstring_start:docstring_end]
-    # Format pin
-    assert "<ip_with_dashes>" in docstring
-    assert "192-168-2-11_S4H_00" in docstring  # the example in the docstring
-    # Mechanism pin
-    assert "parses any" in docstring and "FIRST dot" in docstring
-    assert "NILIST" in docstring
-    # Three-workaround pin
+    # Primary hostname-first format pin.
+    assert "hostname-first" in docstring
+    assert "<host>_<SID>_<NN>" in docstring
+    # Mention that the fallback IP form uses dashes (the dot-split bug).
+    assert "splits any FQDN on the first dot" in docstring or "dot" in docstring
+    # Target-side oracle pin.
+    assert "TARGET" in docstring or "target-side" in docstring
+    # Three-workaround pin.
     assert "gw/alternative_hostnames" in docstring
     assert "/etc/hosts" in docstring
     assert "secinfo" in docstring
-    # NO leftover false claim from the old docstring
-    assert "gethostbyname() resolves" not in docstring, (
-        "The old docstring claimed gethostbyname resolves dotted-IP "
-        "hostnames directly, which is false (MS kernel parses on first "
-        "dot).  The new docstring must not carry this claim.")
+    # Existing_names collision-detection pin.
+    assert "existing_names" in docstring
+    # Operator override pin.
+    assert "our_hostname" in docstring

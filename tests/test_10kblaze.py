@@ -87,61 +87,153 @@ class TestP1LuName:
 # ---------------------------------------------------------------------------
 
 class TestDeriveAppserverName:
+    """Contract pins for the hostname-first SAP-convention naming shipped
+    in PR #407 (follow-up to #406).  The rogue AS name mirrors SAP's own
+    convention `<host>_<SID>_<NN>` (see `twtestenv1_TWT_00` in SMMS), so
+    our registration is indistinguishable from a real AS in SMMS and
+    advertises a plausible DNS label for the target's GW to forward-
+    resolve in NILIST matching.  The IP-dash form is kept ONLY as a
+    fallback for cases where the attacker-side hostname is unusable or
+    would collide with a real AS already in the MS server list.
 
-    def test_format_with_sid(self):
+    Whether forward-DNS on the target of the hostname round-trips to
+    `attacker_ip` is a TARGET-side DNS property we can't test from
+    here — this file tests the NAMING CONTRACT only.
+    """
+
+    def test_primary_form_is_host_sid_nn(self, monkeypatch):
+        """Primary format mirrors SAP convention: <host>_<SID>_<NN>.
+        No random hex suffix, no IP in the hostname slot."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "laptop-joris")
         name = _derive_appserver_name("MSG_SERVER", 0,
                                        attacker_ip="192.168.2.210",
                                        target_sid="S4H")
-        # Dash-form IP (post-2026-10-08 fix for S4H kernel 793 dot-split bug)
-        assert name.startswith("192-168-2-210_S4H_00_")
-        assert "_S4H_00_" in name
+        assert name == "laptop-joris_S4H_00"
 
-    def test_ip_uses_dashes_not_dots(self):
-        """Pin: hostname portion MUST NOT contain dots.  The MS kernel parses
-        any FQDN we send on the first dot it finds, splitting a dotted-IP host
-        like "10.0.1.2_S4H_00_abcd" into host="10", domain="0.1.2_S4H_00_abcd"
-        which then classifies as external on the GW side (SMMS DIAG/RFC
-        listener displayed host=192 live on S4H kernel 793, 2026-10-07)."""
+    def test_primary_form_uses_our_hostname_override(self):
+        """Operator can override the derived hostname (pivot scenarios:
+        advertise a name their corporate DNS already maps to their IP)."""
+        name = _derive_appserver_name(
+            "MSG_SERVER", 1,
+            attacker_ip="10.0.0.5", target_sid="ABC",
+            our_hostname="pivot-box01")
+        assert name == "pivot-box01_ABC_01"
+
+    def test_primary_form_sanitises_dots_and_underscores(self, monkeypatch):
+        """Hostname is a single label (FQDN split on first dot); SAP's own
+        field separator `_` is replaced with `-` so the AS-instance-name
+        doesn't read as three fields."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "host_with.under.example.com")
         name = _derive_appserver_name("MSG_SERVER", 0,
-                                       attacker_ip="10.0.1.2",
+                                       attacker_ip="10.0.0.1",
                                        target_sid="S4H")
-        assert name.startswith("10-0-1-2_"), (
-            f"Expected dash-form IP in hostname, got: {name!r}.  "
-            f"A dotted-IP hostname gets split by the MS kernel on the first "
-            f"dot and the GW classifies the source as external.")
-        assert "." not in name.split("_")[0], (
-            f"Hostname portion {name.split('_')[0]!r} must contain no dots")
+        # First label only ('host_with'), underscore replaced, lowercase.
+        assert name.startswith("host-with_S4H_")
+        assert "." not in name
 
-    def test_instance_zero_padded(self):
+    def test_primary_form_truncates_long_hostname(self, monkeypatch):
+        """Hostname capped so the full AS-instance-name stays inside the
+        40-byte `fromname` field."""
+        monkeypatch.setattr(
+            "sap_ms_betrusted.socket.gethostname",
+            lambda: "a" * 80)
+        name = _derive_appserver_name("MSG_SERVER", 0,
+                                       attacker_ip="10.0.0.1",
+                                       target_sid="TST")
+        host_part = name.split("_")[0]
+        assert len(host_part) <= 30
+
+    def test_fallback_when_hostname_is_localhost(self, monkeypatch):
+        """Generic localhost is useless for NILIST matching — fall back
+        to the IP-dash form with random suffix for uniqueness."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "localhost")
+        name = _derive_appserver_name("MSG_SERVER", 0,
+                                       attacker_ip="192.168.2.210",
+                                       target_sid="S4H")
+        # Falls back to IP-dash + hex4 suffix.
+        assert name.startswith("192-168-2-210_S4H_00_")
+        assert len(name.split("_")[-1]) == 4  # 4-hex suffix
+
+    def test_fallback_when_hostname_is_empty(self, monkeypatch):
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname", lambda: "")
+        name = _derive_appserver_name("MSG_SERVER", 0,
+                                       attacker_ip="10.0.0.1",
+                                       target_sid="ABC")
+        assert name.startswith("10-0-0-1_ABC_00_")
+
+    def test_fallback_when_hostname_collides_with_existing(self, monkeypatch):
+        """A real AS already registered as `<host>_<SID>_<NN>` forces the
+        fallback so we don't trip MSENOTUNIQUE."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "twtestenv1")
+        name = _derive_appserver_name(
+            "MSG_SERVER", 0,
+            attacker_ip="192.168.2.192", target_sid="TWT",
+            existing_names=["twtestenv1_TWT_00"])
+        # Fell back to IP-dash + hex4 because primary would have collided.
+        assert name.startswith("192-168-2-192_TWT_00_")
+        assert len(name.split("_")[-1]) == 4
+
+    def test_existing_names_is_case_insensitive(self, monkeypatch):
+        """Collision detection ignores case: `TWTESTENV1_TWT_00` in the
+        MS list still blocks `twtestenv1_TWT_00`."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "twtestenv1")
+        name = _derive_appserver_name(
+            "MSG_SERVER", 0,
+            attacker_ip="192.168.2.192", target_sid="TWT",
+            existing_names=["TWTESTENV1_TWT_00"])
+        assert name != "twtestenv1_TWT_00"
+        assert name.startswith("192-168-2-192_TWT_00_")
+
+    def test_fallback_when_no_sid_extractable(self, monkeypatch):
+        """No SID at all → still fall back to IP form so NILIST entries
+        are at least operator-identifiable by IP in SMMS."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "laptop")
+        name = _derive_appserver_name("MSG_SERVER", 5,
+                                       attacker_ip="10.0.0.1")
+        # MSG_SERVER has no SID segment; without SID the primary form
+        # is meaningless for NILIST matching, so fall back to IP.
+        assert "10-0-0-1_05_" in name
+
+    def test_instance_zero_padded_in_primary(self, monkeypatch):
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "host")
         name = _derive_appserver_name("MSG_SERVER", 3,
                                        attacker_ip="10.0.0.1",
                                        target_sid="ABC")
-        assert "_ABC_03_" in name
+        assert name == "host_ABC_03"
 
-    def test_sid_extracted_from_ms_name(self):
+    def test_sid_extracted_from_ms_name(self, monkeypatch):
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "laptop")
         name = _derive_appserver_name("s4hanadev_S4H_01_ms", 0,
                                        attacker_ip="10.0.0.1")
         assert "_S4H_" in name
 
-    def test_unique_suffix_per_call(self):
-        names = set()
-        for _ in range(10):
-            n = _derive_appserver_name("MSG_SERVER", 0,
-                                        attacker_ip="1.2.3.4",
-                                        target_sid="TST")
-            names.add(n)
-        assert len(names) == 10, "Each call should produce a unique name"
-
-    def test_fallback_hostname_without_ip(self):
+    def test_fallback_hostname_without_ip(self, monkeypatch):
+        """Both attacker_ip AND hostname unusable → synthetic `sapmap_` form."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname", lambda: "")
         name = _derive_appserver_name("MSG_SERVER", 0, target_sid="X")
         assert name.startswith("sapmap_")
 
-    def test_no_sid_uses_ip_plus_instance(self):
-        name = _derive_appserver_name("MSG_SERVER", 5,
-                                       attacker_ip="10.0.0.1")
-        # MSG_SERVER has no SID segment → fallback to hostname_NN_hash.
-        # Dash-form IP (post-2026-10-08 fix).
-        assert "10-0-0-1_05_" in name
+    def test_primary_form_no_random_suffix(self, monkeypatch):
+        """Real SAP AS names carry no random hex suffix — primary form
+        shouldn't either (MS reaps the registration ~10s after TCP close
+        per ms_registration_lifecycle_connection_bound memory)."""
+        monkeypatch.setattr("sap_ms_betrusted.socket.gethostname",
+                            lambda: "host")
+        for _ in range(5):
+            n = _derive_appserver_name("MSG_SERVER", 0,
+                                        attacker_ip="1.2.3.4",
+                                        target_sid="TST")
+            # 3 parts: host, SID, NN — no suffix.
+            assert n.count("_") == 2
+            assert n == "host_TST_00"
 
 
 # ---------------------------------------------------------------------------
